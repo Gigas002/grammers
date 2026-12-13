@@ -42,7 +42,7 @@ pub(crate) fn group_types_by_ns(definitions: &[Definition]) -> HashMap<Option<St
         .filter(|d| d.category == Category::Types && !d.ty.generic_ref)
         .for_each(|d| {
             // We currently only handle zero or one namespace.
-            let ns = d.namespace();
+            let ns = d.ty.namespace();
             assert!(ns.is_none_or(|ns| !ns.contains('.')));
             result
                 .entry(ns.map(|ns| ns.to_owned()))
