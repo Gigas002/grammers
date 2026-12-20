@@ -762,10 +762,28 @@ impl Client {
 
         medias.retain(|media| media.media.is_some());
 
-        let first_media_reply = match medias.first() {
+        let first_media_reply_to = match medias.first() {
             Some(media) => media.reply_to,
-            None => return Err(InvocationError::Dropped("No media left after filtering.")),
+            None => {
+                return Err(InvocationError::Dropped(
+                    "No media left after filtering out empty media.",
+                ));
+            }
         };
+        if medias.len() == 1 {
+            let first_media = medias.into_iter().next().unwrap();
+            return self
+                .send_message(
+                    peer,
+                    InputMessage::new()
+                        .text(first_media.caption)
+                        .fmt_entities(first_media.entities)
+                        .reply_to(first_media.reply_to)
+                        .media(first_media.media.unwrap()),
+                )
+                .await
+                .map(|message| vec![Some(message)]);
+        }
 
         let len = medias.len();
         let random_ids = generate_random_ids(len);
@@ -790,7 +808,7 @@ impl Client {
                 background: false,
                 clear_draft: false,
                 peer: peer.into(),
-                reply_to: first_media_reply.map(input_reply_to),
+                reply_to: first_media_reply_to.map(input_reply_to),
                 schedule_date: None,
                 multi_media,
                 send_as: None,

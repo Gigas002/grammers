@@ -18,7 +18,7 @@ pub struct InputMedia {
     pub(crate) entities: Vec<tl::enums::MessageEntity>,
     pub(crate) reply_to: Option<i32>,
     pub(crate) caption: String,
-    pub(crate) media: Option<tl::enums::InputMedia>,
+    pub media: Option<tl::enums::InputMedia>,
     media_ttl: Option<i32>,
     mime_type: Option<String>,
 }
