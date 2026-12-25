@@ -458,4 +458,33 @@ mod tests {
 
         assert_eq!(plaintext.as_slice(), &expected);
     }
+
+    #[test]
+    fn decrypt_data_v2_rejects_malformed_and_tampered_buffers() {
+        let auth_key = get_test_auth_key();
+
+        let mut short = vec![0u8; 16];
+        assert_eq!(
+            decrypt_data_v2(&mut short, &auth_key),
+            Err(Error::InvalidBuffer)
+        );
+        let mut unaligned = vec![0u8; 25];
+        assert_eq!(
+            decrypt_data_v2(&mut unaligned, &auth_key),
+            Err(Error::InvalidBuffer)
+        );
+
+        let mut wrong_id = vec![0u8; 24 + 32];
+        assert_eq!(
+            decrypt_data_v2(&mut wrong_id, &auth_key),
+            Err(Error::AuthKeyMismatch)
+        );
+
+        let mut bad_msg = vec![0u8; 24 + 32];
+        bad_msg[..8].copy_from_slice(&auth_key.key_id());
+        assert_eq!(
+            decrypt_data_v2(&mut bad_msg, &auth_key),
+            Err(Error::MessageKeyMismatch)
+        );
+    }
 }

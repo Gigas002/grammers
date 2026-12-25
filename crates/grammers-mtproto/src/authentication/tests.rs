@@ -53,3 +53,120 @@ fn emulate_successful_auth_key_gen_flow() -> Result<(), Error> {
 
     Ok(())
 }
+
+#[test]
+fn step2_rejects_bad_nonce_pq_size_and_unknown_fingerprints() {
+    let (_, data) = do_step1(&[0x11; 16]).unwrap();
+    let rnd = [0x22; 32 + 224];
+
+    // Mismatched nonce.
+    let bad_nonce = tl::enums::ResPq::Pq(tl::types::ResPq {
+        nonce: [0x99; 16],
+        server_nonce: [0x33; 16],
+        pq: 1470626929934143021u64.to_be_bytes().to_vec(),
+        server_public_key_fingerprints: vec![-3414540481677951611],
+    });
+    assert!(matches!(
+        do_step2(Step1 { nonce: data.nonce }, bad_nonce, &rnd),
+        Err(Error::InvalidNonce { .. })
+    ));
+
+    // Invalid PQ length.
+    let bad_pq = tl::enums::ResPq::Pq(tl::types::ResPq {
+        nonce: data.nonce,
+        server_nonce: [0x33; 16],
+        pq: vec![1, 2, 3],
+        server_public_key_fingerprints: vec![-3414540481677951611],
+    });
+    assert!(matches!(
+        do_step2(Step1 { nonce: data.nonce }, bad_pq, &rnd),
+        Err(Error::InvalidPqSize { size: 3 })
+    ));
+
+    // Unknown RSA fingerprint.
+    let bad_fp = tl::enums::ResPq::Pq(tl::types::ResPq {
+        nonce: data.nonce,
+        server_nonce: [0x33; 16],
+        pq: 1470626929934143021u64.to_be_bytes().to_vec(),
+        server_public_key_fingerprints: vec![42],
+    });
+    assert!(matches!(
+        do_step2(Step1 { nonce: data.nonce }, bad_fp, &rnd),
+        Err(Error::UnknownFingerprints { .. })
+    ));
+}
+
+#[test]
+fn step3_rejects_wrong_server_nonce_unpadded_answer_and_dh_fail() {
+    let nonce = [0x11; 16];
+    let server_nonce = [0x22; 16];
+    let new_nonce = [0x33; 32];
+    let rnd = [0x44; 256 + 16];
+
+    // Wrong server_nonce.
+    let wrong_sn = tl::enums::ServerDhParams::Ok(tl::types::ServerDhParamsOk {
+        nonce,
+        server_nonce: [0xFF; 16],
+        encrypted_answer: vec![0; 32],
+    });
+    assert!(matches!(
+        do_step3(
+            Step2 {
+                nonce,
+                server_nonce,
+                new_nonce
+            },
+            wrong_sn,
+            &rnd,
+            1_700_000_000,
+        ),
+        Err(Error::InvalidServerNonce { .. })
+    ));
+
+    // Unpadded encrypted_answer.
+    let unpadded = tl::enums::ServerDhParams::Ok(tl::types::ServerDhParamsOk {
+        nonce,
+        server_nonce,
+        encrypted_answer: vec![0; 31],
+    });
+    assert!(matches!(
+        do_step3(
+            Step2 {
+                nonce,
+                server_nonce,
+                new_nonce
+            },
+            unpadded,
+            &rnd,
+            1_700_000_000,
+        ),
+        Err(Error::EncryptedResponseNotPadded { len: 31 })
+    ));
+
+    // ServerDhParams::Fail with matching new_nonce_hash returns DhParamsFail.
+    let sha = {
+        let mut h = Sha1::new();
+        h.update(new_nonce);
+        h.finalize()
+    };
+    let mut hash16 = [0u8; 16];
+    hash16.copy_from_slice(&sha[4..20]);
+    let dh_fail = tl::enums::ServerDhParams::Fail(tl::types::ServerDhParamsFail {
+        nonce,
+        server_nonce,
+        new_nonce_hash: hash16,
+    });
+    assert!(matches!(
+        do_step3(
+            Step2 {
+                nonce,
+                server_nonce,
+                new_nonce
+            },
+            dh_fail,
+            &rnd,
+            1_700_000_000,
+        ),
+        Err(Error::DhParamsFail)
+    ));
+}
