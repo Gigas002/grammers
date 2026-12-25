@@ -11,7 +11,7 @@ Needed to generate secure values, such as nonces, during the generation of an Au
 ## grammers-crypto
 
 Mainly used to encrypt and decrypt messages exchanged with Telegram's servers, but also contains
-other miscellaneous functions such as integer factorization.
+other miscellaneous functions such as integer factorization and constant-time DH/RSA math.
 
 ## grammers-tl-types
 
@@ -21,10 +21,6 @@ Used to serialize and deserialize the messages exchanged with Telegram's servers
 
 Messages may be gzip-encoded to reduce bandwidth, so this crate is used for both decompressing
 incoming messages and compressing them when it is worth it (based on some simple heuristics).
-
-## num-bigint
-
-Used during the generation of the Authorization Key.
 
 ## sha1
 
@@ -37,3 +33,7 @@ Used to test that this file lists all dependencies from `Cargo.toml`.
 ## tracing
 
 Used to help debug what's going on at the MTP level (such as when future salts are asked for).
+
+## zeroize
+
+Wipes ephemeral DH private/shared secrets and nonces from memory on drop.

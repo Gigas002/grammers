@@ -8,11 +8,12 @@
 
 //! Functions used by Telegram's [Two-Factor Authentication](https://core.telegram.org/api/srp).
 
-use glass_pumpkin::safe_prime;
+use crypto_bigint::modular::{FixedMontyForm, FixedMontyParams};
+use crypto_bigint::{Limb, NonZero, Odd, U2048, U4096};
+use crypto_primes::{Flavor, is_prime};
 use hmac::Hmac;
-use num_bigint::{BigInt, BigUint, Sign};
-use num_traits::ops::euclid::Euclid;
 use sha2::Sha512;
+use zeroize::Zeroizing;
 
 // H(data) := sha256(data)
 use crate::sha256 as h;
@@ -31,60 +32,61 @@ pub fn calculate_2fa(
     a: Vec<u8>,
     password: impl AsRef<[u8]>,
 ) -> ([u8; 32], [u8; 256]) {
-    // Prepare our parameters
-    let big_p = BigInt::from_bytes_be(Sign::Plus, p);
+    let p_padded = pad_to_256(p);
+    let p_uint = U2048::from_be_slice(&p_padded);
+    let odd_p = Odd::new(p_uint).expect("SRP modulus p must be odd");
+    let params = FixedMontyParams::new(odd_p);
 
     let g_b = pad_to_256(&g_b);
-    let a = pad_to_256(&a);
+    let a_bytes = Zeroizing::new(pad_to_256(&a));
 
-    let g_for_hash = vec![*g as u8];
-    let g_for_hash = pad_to_256(&g_for_hash);
+    let g_for_hash = pad_to_256(&[*g as u8]);
 
-    let big_g_b = BigInt::from_bytes_be(Sign::Plus, &g_b);
-
-    let big_g = BigInt::from(*g as u32);
-    let big_a = BigInt::from_bytes_be(Sign::Plus, &a);
+    let g_b_m = FixedMontyForm::new(&U2048::from_be_slice(&g_b), &params);
+    let g_m = FixedMontyForm::new(&U2048::from_u32(*g as u32), &params);
+    let big_a = Zeroizing::new(U2048::from_be_slice(&*a_bytes));
 
     // k := H(p | g)
     let k = h!(&p, &g_for_hash);
-    let big_k = BigInt::from_bytes_be(Sign::Plus, &k);
+    let k_m = FixedMontyForm::new(&U2048::from_be_slice(&pad_to_256(&k)), &params);
 
     // g_a := pow(g, a) mod p
-    let g_a = big_g.modpow(&big_a, &big_p);
-    let g_a = pad_to_256(&g_a.to_bytes_be().1);
+    let g_a: [u8; 256] = g_m.pow(&big_a).retrieve().to_be_bytes().into();
 
     // u := H(g_a | g_b)
     let u = h!(&g_a, &g_b);
-    let u = BigInt::from_bytes_be(Sign::Plus, &u);
+    let u_uint = U2048::from_be_slice(&pad_to_256(&u));
 
     // x := PH2(password, salt1, salt2)
-    let x = ph2(&password, salt1, salt2);
-    let x = BigInt::from_bytes_be(Sign::Plus, &x);
+    let x_bytes = Zeroizing::new(ph2(&password, salt1, salt2));
+    let x_uint = Zeroizing::new(U2048::from_be_slice(&pad_to_256(&*x_bytes)));
 
     // v := pow(g, x) mod p
-    let big_v = big_g.modpow(&x, &big_p);
+    let v_m = g_m.pow(&x_uint);
 
     // k_v := (k * v) mod p
-    let k_v = (big_k * big_v) % &big_p;
+    let k_v_m = k_m * v_m;
 
-    // t := (g_b - k_v) mod p (positive modulo, if the result is negative increment by p)
-    let big_t = (big_g_b - k_v).rem_euclid(&big_p);
+    // t := (g_b - k_v) mod p (Montgomery subtraction wraps modulo p in constant time)
+    let t_m = g_b_m - k_v_m;
 
     // s_a := pow(t, a + u * x) mod p
-    let first = u * x;
-    let second = big_a + first;
-    let big_s_a = big_t.modpow(&second, &big_p);
+    // u and x are 256-bit (product <= 512 bits); a is 2048-bit; U4096 holds a + u * x without overflow.
+    let u_wide = u_uint.resize::<{ U4096::LIMBS }>();
+    let x_wide = Zeroizing::new(x_uint.resize::<{ U4096::LIMBS }>());
+    let a_wide = Zeroizing::new(big_a.resize::<{ U4096::LIMBS }>());
+    let exp = Zeroizing::new(a_wide.wrapping_add(&u_wide.wrapping_mul(&x_wide)));
+    let s_a: Zeroizing<[u8; 256]> = Zeroizing::new(t_m.pow(&exp).retrieve().to_be_bytes().into());
 
     // k_a := H(s_a)
-    let k_a = h!(&pad_to_256(&big_s_a.to_bytes_be().1));
+    let k_a = Zeroizing::new(h!(&*s_a));
 
     // M1 := H(H(p) xor H(g) | H(salt1) | H(salt2) | g_a | g_b | k_a)
     let h_p = h!(&p);
     let h_g = h!(&g_for_hash);
-
     let p_xor_g = xor(&h_p, &h_g);
 
-    let m1 = h!(&p_xor_g, &h!(&salt1), &h!(&salt2), &g_a, &g_b, &k_a);
+    let m1 = h!(&p_xor_g, &h!(&salt1), &h!(&salt2), &g_a, &g_b, &*k_a);
 
     (m1, g_a)
 }
@@ -99,33 +101,26 @@ pub fn check_p_and_g(p: &[u8], g: &i32) -> bool {
 }
 
 fn check_p_prime_and_subgroup(p: &[u8], g: &i32) -> bool {
-    let p = &BigUint::from_bytes_be(p);
+    if p.is_empty() || p.len() > 256 {
+        return false;
+    }
+    let p_uint = U2048::from_be_slice(&pad_to_256(p));
 
-    // `safe_prime::check` returns an error when operating-system randomness is unavailable.
-    if !safe_prime::check(p).unwrap() {
+    let rem = |m: u32| p_uint.rem_limb(NonZero::new(Limb::from_u32(m)).unwrap()).0;
+    let subgroup_ok = match g {
+        2 => rem(8) == 7,
+        3 => rem(3) == 2,
+        4 => true,
+        5 => matches!(rem(5), 1 | 4),
+        6 => matches!(rem(24), 19 | 23),
+        7 => matches!(rem(7), 3 | 5 | 6),
+        _ => return false,
+    };
+    if !subgroup_ok {
         return false;
     }
 
-    match g {
-        2 => p % 8u8 == BigUint::from(7u8),
-        3 => p % 3u8 == BigUint::from(2u8),
-        4 => true,
-        5 => {
-            let mod_value = p % 5u8;
-            mod_value == BigUint::from(1u8) || mod_value == BigUint::from(4u8)
-        }
-        6 => {
-            let mod_value = p % 24u8;
-            mod_value == BigUint::from(19u8) || mod_value == BigUint::from(23u8)
-        }
-        7 => {
-            let mod_value = p % 7u8;
-            mod_value == BigUint::from(3u8)
-                || mod_value == BigUint::from(5u8)
-                || mod_value == BigUint::from(6u8)
-        }
-        _ => panic!("Unexpected g parameter"),
-    }
+    is_prime(Flavor::Safe, &p_uint)
 }
 
 fn check_p_len(p: &[u8]) -> bool {
@@ -138,8 +133,9 @@ fn sh(data: impl AsRef<[u8]>, salt: impl AsRef<[u8]>) -> [u8; 32] {
 }
 
 // PH1(password, salt1, salt2) := SH(SH(password, salt1), salt2)
-fn ph1(password: impl AsRef<[u8]>, salt1: &[u8], salt2: &[u8]) -> [u8; 32] {
-    sh(sh(password, salt1), salt2)
+fn ph1(password: impl AsRef<[u8]>, salt1: &[u8], salt2: &[u8]) -> Zeroizing<[u8; 32]> {
+    let inner = Zeroizing::new(sh(password, salt1));
+    Zeroizing::new(sh(inner.as_ref(), salt2))
 }
 
 // PH2(password, salt1, salt2)
@@ -148,10 +144,10 @@ fn ph2(password: impl AsRef<[u8]>, salt1: &[u8], salt2: &[u8]) -> [u8; 32] {
     let hash1 = ph1(password, salt1, salt2);
 
     // 512-bit derived key
-    let mut dk = [0u8; 64];
-    pbkdf2::pbkdf2::<Hmac<Sha512>>(&hash1, salt1, 100000, &mut dk).unwrap();
+    let mut dk = Zeroizing::new([0u8; 64]);
+    pbkdf2::pbkdf2::<Hmac<Sha512>>(&*hash1, salt1, 100000, &mut *dk).unwrap();
 
-    sh(dk, salt2)
+    sh(dk.as_ref(), salt2)
 }
 
 fn xor(left: &[u8; 32], right: &[u8; 32]) -> [u8; 32] {

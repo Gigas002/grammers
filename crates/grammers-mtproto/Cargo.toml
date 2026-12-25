@@ -18,9 +18,9 @@ flate2 = "1.1.11"
 getrandom = "0.4.3"
 grammers-crypto = { path = "../grammers-crypto", version = "0.12.0" }
 grammers-tl-types = { path = "../grammers-tl-types", version = "0.12.0", features = ["tl-mtproto"] }
-num-bigint = "0.5"
 sha1 = "0.11.0"
 tracing.workspace = true
+zeroize = "1"
 
 [dev-dependencies]
 toml = "1.2.1"

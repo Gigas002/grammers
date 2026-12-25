@@ -14,15 +14,15 @@ edition = "2024"
 
 [dependencies]
 aes = "0.9.4"
+crypto-bigint = { version = "0.7", default-features = false, features = ["zeroize"] }
+crypto-primes = { version = "0.7", default-features = false }
+ctr = "0.10.1"
 getrandom = "0.4.3"
-glass_pumpkin = "2.0.0"
 hmac = "0.13.0"
-num-bigint = "0.5"
 pbkdf2 = "0.13.0"
 sha1 = "0.11.0"
 sha2 = "0.11.1"
-num-traits = "0.2.19"
-ctr = "0.10.1"
+zeroize = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
 bencher = "0.1.5"

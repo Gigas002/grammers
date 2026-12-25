@@ -114,7 +114,7 @@ fn step3_rejects_wrong_server_nonce_unpadded_answer_and_dh_fail() {
             Step2 {
                 nonce,
                 server_nonce,
-                new_nonce
+                new_nonce: Zeroizing::new(new_nonce),
             },
             wrong_sn,
             &rnd,
@@ -134,7 +134,7 @@ fn step3_rejects_wrong_server_nonce_unpadded_answer_and_dh_fail() {
             Step2 {
                 nonce,
                 server_nonce,
-                new_nonce
+                new_nonce: Zeroizing::new(new_nonce),
             },
             unpadded,
             &rnd,
@@ -161,7 +161,7 @@ fn step3_rejects_wrong_server_nonce_unpadded_answer_and_dh_fail() {
             Step2 {
                 nonce,
                 server_nonce,
-                new_nonce
+                new_nonce: Zeroizing::new(new_nonce),
             },
             dh_fail,
             &rnd,

@@ -8,6 +8,8 @@
 
 use std::fmt;
 
+use zeroize::Zeroize;
+
 use crate::sha1;
 
 /// Telegram's [Authorization Key](https://core.telegram.org/mtproto/auth_key).
@@ -73,6 +75,13 @@ impl AuthKey {
     /// Returns the key identifier for this data.
     pub fn key_id(&self) -> [u8; 8] {
         self.key_id
+    }
+}
+
+impl Drop for AuthKey {
+    fn drop(&mut self) {
+        self.data.zeroize();
+        self.aux_hash.zeroize();
     }
 }
 

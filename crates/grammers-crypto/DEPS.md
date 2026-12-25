@@ -2,53 +2,51 @@
 
 ## aes
 
-Needed for its AES-256 cipher, which is used to build the AES-IGE mode used by Telegram.
+Needed for its AES-256 cipher, which is used to build the AES-IGE and AES-CTR modes used by Telegram.
+
+## crypto-bigint
+
+Constant-time, stack-allocated big integer arithmetic (`U2048`, `U4096`, Montgomery form) used for
+Telegram's RSA encryption, Diffie-Hellman auth-key exchange, and 2FA SRP verification.
+
+## crypto-primes
+
+Deterministic Baillie-PSW (`BPSW21`) safe-prime verification on `crypto-bigint` integers for
+Diffie-Hellman and 2FA SRP prime validation.
+
+## ctr
+
+Used for the AES-CTR mode needed for the obfuscated MTProto transport and MTProxy.
 
 ## getrandom
 
 Used to generate secure padding when encrypting outgoing messages.
 
-## num-bigint
+## hmac
 
-Used for hand-rolled RSA encryption, which is used during the generation of an authorization key.
+Used for methods relied on by the 2-factor authentication offered by Telegram.
 
-This *may* make the second part of the authorization key vulnerable to a certain type of timing
-attack, although I'm not sure how dangerous it is in practice.
+## pbkdf2
 
-If this concerns you, please propose a fix and send a pull request.
+Used for methods relied on by the 2-factor authentication offered by Telegram.
 
 ## sha1
 
-Used in certain functions that require a certain AES key.
+Used in certain functions that require a certain AES key or auth-key hash.
 
 ## sha2
 
 Used for calculating the AES key given an authorization key, and also for 2FA.
 
-## pbkdf2
+## zeroize
 
-Used for methods relied on by the 2-factor offered by Telegram.
-
-## hmac
-
-Used for methods relied on by the 2-factor offered by Telegram.
-
-## glass_pumpkin
-
-Used for methods relied on by the 2-factor offered by Telegram.
+Wipes sensitive key material (`AuthKey`, RSA temp keys, DH shared secrets, 2FA password hashes)
+from memory when dropped.
 
 ## bencher
 
 Used for benchmarking the encryption and decryption methods.
 
-## num-traits
-
-Used for methods relied on by the 2-factor offered by Telegram.
-
 ## toml
 
 Used to test that this file lists all dependencies from `Cargo.toml`.
-
-## ctr
-
-Used for the AES-CTR mode needed for the obfuscated MTProto transport.
