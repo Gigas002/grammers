@@ -233,3 +233,6 @@ pub fn transport_for_proxy(proxy_url: &str, dc_id: i16) -> io::Result<Box<dyn Tr
     let spec = parse_url(&url)?;
     spec.build_transport(dc_id)
 }
+
+#[cfg(test)]
+mod tests;

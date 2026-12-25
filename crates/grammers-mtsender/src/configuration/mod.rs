@@ -219,3 +219,6 @@ impl Default for AutoSleep {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

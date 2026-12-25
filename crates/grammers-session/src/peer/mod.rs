@@ -1075,3 +1075,6 @@ impl<'a> TryFrom<&'a tl::types::ChannelForbidden> for ChannelKind {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

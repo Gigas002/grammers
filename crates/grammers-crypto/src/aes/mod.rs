@@ -86,3 +86,6 @@ pub fn ige_decrypt(buffer: &mut [u8], key: &[u8; 32], iv: &[u8; 32]) {
         iv2.copy_from_slice(block);
     }
 }
+
+#[cfg(test)]
+mod tests;

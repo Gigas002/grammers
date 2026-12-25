@@ -179,3 +179,6 @@ async fn read_header(stream: &mut TcpStream, limit: usize) -> io::Result<Vec<u8>
         "HTTP CONNECT response headers exceed 16 KiB budget",
     ))
 }
+
+#[cfg(test)]
+mod tests;

@@ -87,3 +87,6 @@ pub fn check_g_in_safety_range(value: &[u8], prime: &[u8; 256]) -> bool {
     let high = p.wrapping_sub(&safety);
     val > safety && val < high
 }
+
+#[cfg(test)]
+mod tests;
