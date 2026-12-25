@@ -66,7 +66,7 @@ pub struct Encrypted {
     /// that can be used now).
     salts: Vec<tl::types::FutureSalt>,
 
-    /// The `now` received from future salts along with the instant when it occured.
+    /// The `now` received from future salts along with the instant when it occurred.
     ///
     /// Used to accurately determine when salts become valid.
     start_salt_time: Option<(i32, Instant)>,
@@ -496,7 +496,7 @@ impl Encrypted {
 
             // Response to an RPC query
             // Telegram shouldn't send compressed errors (the overhead
-            // would probably outweight the benefits) so we don't check
+            // would probably outweigh the benefits) so we don't check
             // that the decompressed payload is an error or answer drop.
             manual_tl::GzipPacked::CONSTRUCTOR_ID => {
                 let body = match manual_tl::GzipPacked::from_bytes(&result) {

@@ -61,7 +61,7 @@ impl CallbackQuery {
         self.peers.get_ref(self.peer_id()).await
     }
 
-    /// The peer where the callback query occured, if it is in cache.
+    /// The peer where the callback query occurred, if it is in cache.
     pub fn peer(&self) -> Option<&Peer> {
         self.peers.get(self.peer_id())
     }

@@ -111,9 +111,9 @@ pub enum Error {
         len: usize,
     },
 
-    /// An error occured while trying to read the DH inner data.
+    /// An error occurred while trying to read the DH inner data.
     InvalidDhInnerData {
-        /// The inner error that occured when reading the data.
+        /// The inner error that occurred when reading the data.
         error: tl::deserialize::Error,
     },
 

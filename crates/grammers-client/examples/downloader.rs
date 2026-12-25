@@ -37,7 +37,10 @@ async fn async_main() -> Result<()> {
         .without_time()
         .init();
 
-    let api_id = env!("TG_ID").parse().expect("TG_ID invalid");
+    let api_id = std::env::var("TG_ID")
+        .expect("TG_ID env var missing")
+        .parse()
+        .expect("TG_ID invalid");
     let peer_name = env::args().nth(1).expect("peer name missing");
 
     let session = Arc::new(SqliteSession::open(SESSION_FILE).await?);
@@ -49,7 +52,8 @@ async fn async_main() -> Result<()> {
     if !client.is_authorized().await? {
         info!("Signing in...");
         let phone = prompt("Enter your phone number (international format): ")?;
-        let token = client.request_login_code(&phone, env!("TG_HASH")).await?;
+        let api_hash = std::env::var("TG_HASH").expect("TG_HASH env var missing");
+        let token = client.request_login_code(&phone, &api_hash).await?;
         let code = prompt("Enter the code you received: ")?;
         let signed_in = client.sign_in(&token, &code).await;
         match signed_in {

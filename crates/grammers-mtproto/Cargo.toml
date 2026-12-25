@@ -1,29 +1,29 @@
 [package]
 name = "grammers-mtproto"
-version = "0.12.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 authors = ["Lonami Exo <totufals@hotmail.com>"]
-license = "MIT OR Apache-2.0"
-description = """
-An implementation of the Mobile Transport Protocol.
-"""
-documentation = "https://docs.rs/grammers-mtproto"
-repository = "https://codeberg.org/Lonami/grammers"
+description = "Sans-IO implementation of the Telegram Mobile Transport Protocol (MTProto 2.0)."
 keywords = ["mtproto", "telegram", "tl"]
 categories = ["network-programming"]
-edition = "2024"
 
 [dependencies]
 crc32fast = "1.5.4"
 flate2 = "1.1.11"
 getrandom = "0.4.3"
-grammers-crypto = { path = "../grammers-crypto", version = "0.12.0" }
-grammers-tl-types = { path = "../grammers-tl-types", version = "0.12.0", features = ["tl-mtproto"] }
+grammers-crypto.workspace = true
+grammers-tl-types = { workspace = true, features = [
+    "impl-debug",
+    "impl-from-enum",
+    "impl-from-type",
+    "tl-api",
+    "tl-mtproto",
+] }
 sha1 = "0.11.0"
 tracing.workspace = true
 zeroize = "1"
-
-[dev-dependencies]
-toml = "1.2.1"
 
 [lints]
 workspace = true

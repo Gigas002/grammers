@@ -307,7 +307,7 @@ impl Document {
     ///
     /// Note that the file name is not necessarily valid as seen by the OS,
     /// and using it directly as the download location is subject to causing
-    /// path trasversal attacks.
+    /// path traversal attacks.
     pub fn name(&self) -> Option<&str> {
         use tl::enums::Document as D;
 
@@ -775,7 +775,7 @@ impl GeoLive {
         }
     }
 
-    /// Returns the heading of the live location in degress (1-360).
+    /// Returns the heading of the live location in degrees (1-360).
     pub fn heading(&self) -> Option<i32> {
         self.raw_geolive.heading
     }

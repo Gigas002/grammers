@@ -347,7 +347,7 @@ impl Client {
             pos = offset + data.len() as u64;
         }
 
-        // Check if all tasks finished succesfully
+        // Check if all tasks finished successfully
         for task in tasks {
             let res = task.await.map_err(io::Error::other)?;
             res?;

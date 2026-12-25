@@ -10,7 +10,6 @@
 //! cargo run --example send_album
 //! ```
 
-use std::env;
 use std::io;
 use std::io::{BufRead, Write};
 use std::sync::Arc;
@@ -35,8 +34,11 @@ async fn async_main() -> Result<()> {
         .without_time()
         .init();
 
-    let api_id: i32 = env!("TG_ID").parse().expect("TG_ID invalid");
-    let api_hash: String = env!("TG_HASH").to_string();
+    let api_id: i32 = std::env::var("TG_ID")
+        .expect("TG_ID env var missing")
+        .parse()
+        .expect("TG_ID invalid");
+    let api_hash: String = std::env::var("TG_HASH").expect("TG_HASH env var missing");
 
     let session = Arc::new(SqliteSession::open(SESSION_FILE).await?);
 

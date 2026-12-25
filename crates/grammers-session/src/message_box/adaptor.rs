@@ -14,7 +14,7 @@ use super::defs::{Gap, Key, NO_PTS, NO_SEQ, PtsInfo, UpdatesLike};
 // > The `updateShortMessage`, `updateShortSentMessage` and `updateShortChatMessage` constructors
 // > [...] should be transformed to `updateShort` upon receiving.
 //
-// We don't use `updateShort` because it's fairly limitting. `updatesCombined` is big enough to
+// We don't use `updateShort` because it's fairly limiting. `updatesCombined` is big enough to
 // contain all updates inside, and sticking to a single type (and not enum) simplifies things.
 //
 // This module's job is just converting the various updates types into `updatesCombined`.
@@ -215,7 +215,7 @@ fn adapt_updates(updates: tl::enums::Updates) -> Result<tl::types::UpdatesCombin
             //
             // The check for missing hashes is done elsewhere to avoid doing the same work twice.
             // This "only" needs to be done for "short messages", to get the private chat (user)
-            // where the message occured. Anywhere else, Telegram should send information
+            // where the message occurred. Anywhere else, Telegram should send information
             // about the chat so that [min constructors][0] can be used.
             //
             // [0]: https://core.telegram.org/api/min

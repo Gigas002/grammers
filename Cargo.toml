@@ -1,30 +1,27 @@
 [workspace]
-members = [
-    "crates/grammers",
-    "crates/grammers-client",
-    "crates/grammers-crypto",
-    "crates/grammers-mtproto",
-    "crates/grammers-mtsender",
-    "crates/grammers-session",
-    "crates/grammers-tl-gen",
-    "crates/grammers-tl-parser",
-    "crates/grammers-tl-types",
-]
+members = ["crates/*"]
 resolver = "3"
 
-[patch.crates-io]
-grammers-client = { path = "crates/grammers-client" }
-grammers-crypto = { path = "crates/grammers-crypto" }
-grammers-mtproto = { path = "crates/grammers-mtproto" }
-grammers-mtsender = { path = "crates/grammers-mtsender" }
-grammers-session = { path = "crates/grammers-session" }
-grammers-tl-gen = { path = "crates/grammers-tl-gen" }
-grammers-tl-parser = { path = "crates/grammers-tl-parser" }
-grammers-tl-types = { path = "crates/grammers-tl-types" }
+[workspace.package]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Gigas002/grammers"
+version = "0.12.0"
 
 [workspace.dependencies]
+grammers-crypto = { path = "crates/grammers-crypto", version = "0.12.0" }
+grammers-mtproto = { path = "crates/grammers-mtproto", version = "0.12.0" }
+grammers-mtsender = { path = "crates/grammers-mtsender", version = "0.12.0", default-features = false }
+grammers-session = { path = "crates/grammers-session", version = "0.12.0", default-features = false }
+grammers-tl-gen = { path = "crates/grammers-tl-gen", version = "0.12.0" }
+grammers-tl-parser = { path = "crates/grammers-tl-parser", version = "2.0.0" }
+grammers-tl-types = { path = "crates/grammers-tl-types", version = "0.12.0", default-features = false }
+
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["ansi", "fmt", "std"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+[profile.release]
+strip = true

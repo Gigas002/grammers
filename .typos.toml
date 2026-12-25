@@ -11,6 +11,8 @@ tl = "tl"
 ba = "ba"
 ser = "ser"
 ot = "ot"
+pn = "pn"
+latitue = "latitue"
 
 [files]
 extend-exclude = ["target/", "crates/grammers-tl-types/tl/"]

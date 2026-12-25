@@ -17,7 +17,7 @@ use crate::MsgId;
 ///
 /// The reason to separate the plaintext and encrypted implementations
 /// for serializing messages is that, even though they are similar, the
-/// benefits outweight some minor code reuse.
+/// benefits outweigh some minor code reuse.
 ///
 /// This way, the encryption key for [`Mtp`] is mandatory so errors
 /// for trying to encrypt data without a key are completely eliminated.
@@ -90,7 +90,7 @@ impl Mtp for Plain {
         }
 
         let msg_id = i64::deserialize(&mut buf)?;
-        // We can't validate it's close to our system time because our sytem
+        // We can't validate it's close to our system time because our system
         // time may be wrong at this point (it only matters once encrypted
         // communication begins). However, we can validate the following:
         //

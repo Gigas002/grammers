@@ -19,7 +19,7 @@ a compatible version (e.g. all of them using `git`).
 
 Note that `grammers-tl-types` (needed to `client.invoke` "raw" functions)
 is currently re-exported from within this crates, so it's easier to use the
-re-export than to depend on the crate separatedly:
+re-export than to depend on the crate separately:
 
 ```rust
 use grammers_client::grammers_tl_types as tl;

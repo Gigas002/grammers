@@ -1,10 +1,21 @@
-**/target
-**/*.rs.bk
-Cargo.lock
-*.session
+# Mac OS files
+.DS_Store
 
-# examples/ file to test changes, might contain sensitive information
-testbed.rs
+# Project specific files
+build/
+.cache
 
-# scraped docs
-*.json
+# Rust (workspace)
+/target
+
+# Editors files
+.vscode/
+.idea/
+.cursor/
+.zed/
+.zeditor/
+
+# Coverage and profiling output
+*.profraw
+*.profdata
+lcov*.info

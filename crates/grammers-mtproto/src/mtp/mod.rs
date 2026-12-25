@@ -61,7 +61,7 @@ pub struct BadMessage {
 /// [`DeserializeError`] with the corresponding [`MsgId`] that caused it.
 #[derive(Debug)]
 pub struct DeserializationFailure {
-    /// Message identifier of the outgoing mesasge whose response failed to be deserialized.
+    /// Message identifier of the outgoing message whose response failed to be deserialized.
     pub msg_id: MsgId,
     /// Additional details about the deserialization failure.
     pub error: DeserializeError,

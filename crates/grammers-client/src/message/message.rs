@@ -472,7 +472,7 @@ impl Message {
     /// How many views does this message have, when applicable.
     ///
     /// The same user account can contribute to increment this counter indefinitedly, however
-    /// there is a server-side cooldown limitting how fast it can happen (several hours).
+    /// there is a server-side cooldown limiting how fast it can happen (several hours).
     pub fn view_count(&self) -> Option<i32> {
         match &self.raw {
             tl::enums::Message::Empty(_) => None,
@@ -615,7 +615,7 @@ impl Message {
         }
     }
 
-    /// If this message is a service message, return the service action that occured.
+    /// If this message is a service message, return the service action that occurred.
     pub fn action(&self) -> Option<&tl::enums::MessageAction> {
         match &self.raw {
             tl::enums::Message::Empty(_) => None,

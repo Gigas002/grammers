@@ -210,7 +210,7 @@ pub struct SizeEmpty {
     photo_type: String,
 }
 
-/// Image description. An additional request to Telegram should be perfomed to download the image
+/// Image description. An additional request to Telegram should be performed to download the image
 #[derive(Clone, Debug, PartialEq)]
 pub struct Size {
     photo_type: String,
@@ -329,7 +329,7 @@ impl StrippedSize {
     }
 }
 
-/// Progressively encoded photosize. An additional request to Telegram should be perfomed to download the image
+/// Progressively encoded photosize. An additional request to Telegram should be performed to download the image
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProgressiveSize {
     photo_type: String,

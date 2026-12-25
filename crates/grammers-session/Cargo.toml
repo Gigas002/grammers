@@ -1,16 +1,13 @@
 [package]
 name = "grammers-session"
-version = "0.12.0"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
 authors = ["Lonami Exo <totufals@hotmail.com>"]
-license = "MIT OR Apache-2.0"
-description = """
-Different session storages for Telegram data.
-"""
-documentation = "https://docs.rs/grammers-session"
-repository = "https://codeberg.org/Lonami/grammers"
+description = "Session storages (Memory, SQLite via rusqlite, optional Turso) and update MessageBox for Telegram."
 keywords = ["telegram", "tl"]
 categories = []
-edition = "2024"
 
 [features]
 default = ["sqlite-storage"]
@@ -19,7 +16,12 @@ turso-storage = ["dep:turso", "dep:tokio"]
 serde = ["dep:serde", "dep:serde_with"]
 
 [dependencies]
-grammers-tl-types = { path = "../grammers-tl-types", version = "0.12.0" }
+grammers-tl-types = { workspace = true, features = [
+    "impl-debug",
+    "impl-from-enum",
+    "impl-from-type",
+    "tl-api",
+] }
 
 rusqlite = { version = "0.44", optional = true }
 turso = { version = "0.8", default-features = false, optional = true }
@@ -30,7 +32,6 @@ serde = { version = "1", features = ["derive"], optional = true }
 serde_with = { version = "3", features = ["hex"], optional = true }
 
 [dev-dependencies]
-toml = "1.2.1"
 tokio = { version = "1.54.1", default-features = false, features = ["sync", "rt"] }
 
 [lints]

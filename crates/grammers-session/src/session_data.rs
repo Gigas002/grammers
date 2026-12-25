@@ -24,7 +24,7 @@ pub struct SessionData {
     /// Authorization Key if an encrypted connection has been
     /// made to them previously. Indexed by their identifier.
     pub dc_options: HashMap<i32, DcOption>,
-    /// List of all peer informations cached in the session.
+    /// List of all peer information cached in the session.
     /// Indexed by their identifier.
     pub peer_infos: HashMap<PeerId, PeerInfo>,
     /// Entirety of the update state for the logged-in user.

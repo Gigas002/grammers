@@ -35,7 +35,7 @@ pub enum SignInError {
     InvalidCode,
     /// The 2FA password used to complete login was not valid.
     InvalidPassword(PasswordToken),
-    /// A generic invocation error occured.
+    /// A generic invocation error occurred.
     Other(InvocationError),
 }
 
@@ -153,7 +153,7 @@ impl Client {
     /// It is recommended to save the session on successful login. Some session storages will do this
     /// automatically. If saving fails, it is recommended to [`Client::sign_out`]. If the session is never
     /// saved post-login, then the authorization will be "lost" in the list of logged-in clients, since it
-    /// is unaccessible.
+    /// is inaccessible.
     ///
     /// # Examples
     ///
@@ -301,7 +301,7 @@ impl Client {
     /// It is recommended to save the session on successful login. Some session storages will do this
     /// automatically. If saving fails, it is recommended to [`Client::sign_out`]. If the session is never
     /// saved post-login, then the authorization will be "lost" in the list of logged-in clients, since it
-    /// is unaccessible.
+    /// is inaccessible.
     ///
     /// # Examples
     ///

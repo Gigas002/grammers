@@ -118,7 +118,10 @@ async fn async_main() -> Result {
         .without_time()
         .init();
 
-    let api_id = env!("TG_ID").parse().expect("TG_ID invalid");
+    let api_id = std::env::var("TG_ID")
+        .expect("TG_ID env var missing")
+        .parse()
+        .expect("TG_ID invalid");
     let token = env::args().nth(1).expect("token missing");
 
     let session = Arc::new(SqliteSession::open(SESSION_FILE).await?);
@@ -133,7 +136,8 @@ async fn async_main() -> Result {
 
     if !client.is_authorized().await? {
         info!("Signing in...");
-        client.bot_sign_in(&token, env!("TG_HASH")).await?;
+        let api_hash = std::env::var("TG_HASH").expect("TG_HASH env var missing");
+        client.bot_sign_in(&token, &api_hash).await?;
         info!("Signed in!");
     }
 

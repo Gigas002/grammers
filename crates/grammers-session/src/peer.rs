@@ -545,7 +545,7 @@ impl From<tl::types::InputPeerUserFromMessage> for PeerRef {
 }
 impl<'a> From<&'a tl::types::InputPeerUserFromMessage> for PeerRef {
     fn from(user: &'a tl::types::InputPeerUserFromMessage) -> Self {
-        // Not currently willing to make PeerRef significantly larger to accomodate for this uncommon type.
+        // Not currently willing to make PeerRef significantly larger to accommodate for this uncommon type.
         Self {
             id: PeerId::user_unchecked(user.user_id),
             auth: PeerAuth::default(),
@@ -561,7 +561,7 @@ impl From<tl::types::InputPeerChannelFromMessage> for PeerRef {
 }
 impl<'a> From<&'a tl::types::InputPeerChannelFromMessage> for PeerRef {
     fn from(channel: &'a tl::types::InputPeerChannelFromMessage) -> Self {
-        // Not currently willing to make PeerRef significantly larger to accomodate for this uncommon type.
+        // Not currently willing to make PeerRef significantly larger to accommodate for this uncommon type.
         Self {
             id: PeerId::channel_unchecked(channel.channel_id),
             auth: PeerAuth::default(),

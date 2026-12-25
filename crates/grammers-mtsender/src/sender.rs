@@ -294,7 +294,7 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
         self.next_ping = Instant::now() + PING_DELAY;
     }
 
-    /// Handle errors that occured while performing I/O.
+    /// Handle errors that occurred while performing I/O.
     fn on_error(&mut self, error: &ReadError) {
         warn!(
             "marking all {} request(s) as failed: {}",
