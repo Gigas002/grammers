@@ -92,22 +92,22 @@ fn calc_key(auth_key: &AuthKey, msg_key: &[u8; 16], side: Side) -> ([u8; 32], [u
     let sha256_b = sha256!(&auth_key.data[40 + x..40 + x + 36], msg_key);
 
     // aes_key = substr (sha256_a, 0, 8) + substr (sha256_b, 8, 16) + substr (sha256_a, 24, 8);
-    let aes_key = {
-        let mut buffer = [0; 32];
-        buffer[0..8].copy_from_slice(&sha256_a[0..8]);
-        buffer[8..8 + 16].copy_from_slice(&sha256_b[8..8 + 16]);
-        buffer[24..24 + 8].copy_from_slice(&sha256_a[24..24 + 8]);
-        buffer
-    };
+    let aes_key = std::array::from_fn(|i| {
+        if (8..24).contains(&i) {
+            sha256_b[i]
+        } else {
+            sha256_a[i]
+        }
+    });
 
     // aes_iv = substr (sha256_b, 0, 8) + substr (sha256_a, 8, 16) + substr (sha256_b, 24, 8);
-    let aes_iv = {
-        let mut buffer = [0; 32];
-        buffer[0..8].copy_from_slice(&sha256_b[0..8]);
-        buffer[8..8 + 16].copy_from_slice(&sha256_a[8..8 + 16]);
-        buffer[24..24 + 8].copy_from_slice(&sha256_b[24..24 + 8]);
-        buffer
-    };
+    let aes_iv = std::array::from_fn(|i| {
+        if (8..24).contains(&i) {
+            sha256_a[i]
+        } else {
+            sha256_b[i]
+        }
+    });
 
     (aes_key, aes_iv)
 }

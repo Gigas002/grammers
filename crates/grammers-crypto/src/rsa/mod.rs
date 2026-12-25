@@ -81,7 +81,10 @@ pub fn encrypt_hashed(data: &[u8], key: &Key, random_bytes: &[u8; 224]) -> Vec<u
         data_with_hash[192..].copy_from_slice(&sha256!(&*temp_key, &*data_with_padding));
 
         // aes_encrypted := AES256_IGE(data_with_hash, temp_key, 0)
-        aes::ige_encrypt(&mut *data_with_hash, &temp_key, &[0u8; 32]);
+        // Protocol requirement (MTProto 2.0 RSA_PAD §4.1): IV is fixed to 32 zero bytes;
+        // confidentiality relies on the fresh random 256-bit one-time `temp_key`.
+        let zero_iv = [0u8; 32];
+        aes::ige_encrypt(&mut *data_with_hash, &temp_key, &zero_iv);
 
         // temp_key_xor := temp_key XOR SHA256(aes_encrypted)
         let mut temp_key_xor = Zeroizing::new(*temp_key);

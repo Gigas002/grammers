@@ -1569,14 +1569,10 @@ mod tests {
         let msg_key: [u8; 16] = msg_key_large[8..24].try_into().unwrap();
         let a = grammers_crypto::sha256_concat(&[&msg_key, &key_bytes[8..8 + 36]]);
         let b = grammers_crypto::sha256_concat(&[&key_bytes[40 + 8..40 + 8 + 36], &msg_key]);
-        let mut aes_key = [0u8; 32];
-        aes_key[0..8].copy_from_slice(&a[0..8]);
-        aes_key[8..24].copy_from_slice(&b[8..24]);
-        aes_key[24..32].copy_from_slice(&a[24..32]);
-        let mut aes_iv = [0u8; 32];
-        aes_iv[0..8].copy_from_slice(&b[0..8]);
-        aes_iv[8..24].copy_from_slice(&a[8..24]);
-        aes_iv[24..32].copy_from_slice(&b[24..32]);
+        let aes_key: [u8; 32] =
+            std::array::from_fn(|i| if (8..24).contains(&i) { b[i] } else { a[i] });
+        let aes_iv: [u8; 32] =
+            std::array::from_fn(|i| if (8..24).contains(&i) { a[i] } else { b[i] });
 
         let mut ciphertext = plain;
         grammers_crypto::aes::ige_encrypt(&mut ciphertext, &aes_key, &aes_iv);
