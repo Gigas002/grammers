@@ -47,7 +47,7 @@ flowchart TD
 | `grammers-tl-types` | `grammers-tl-gen`, `grammers-tl-parser` |  |  |
 | `grammers-crypto` |  |  |  |
 | `grammers-mtproto` | `grammers-crypto`, `grammers-tl-types` |  |  |
-| `grammers-session` | `grammers-tl-types` |  | `libsql`, `rusqlite`, `turso` |
+| `grammers-session` | `grammers-tl-types` |  | `rusqlite`, `turso` |
 | `grammers-mtsender` | `grammers-mtproto`, `grammers-session`, `grammers-tl-types` |  | `tokio-socks` |
 | `grammers-client` | `grammers-crypto`, `grammers-mtsender`, `grammers-session`, `grammers-tl-types` |  |  |
 | `grammers` | `grammers-client` |  |  |
@@ -55,7 +55,7 @@ flowchart TD
 
 The restricted libraries:
 <!-- restricted:begin -->
-`libsql`, `rusqlite`, `tokio-socks`, `turso`
+`rusqlite`, `tokio-socks`, `turso`
 <!-- restricted:end -->
 
 ## Who owns what

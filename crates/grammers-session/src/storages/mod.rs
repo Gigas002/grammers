@@ -13,10 +13,19 @@
 
 mod erased;
 mod memory;
+#[cfg(any(feature = "sqlite-storage", feature = "turso-storage"))]
+mod sql_common;
 #[cfg(feature = "sqlite-storage")]
 mod sqlite;
+#[cfg(feature = "turso-storage")]
+mod turso;
+
+#[cfg(test)]
+mod tests;
 
 pub use erased::{ErasedSession, erase};
 pub use memory::{MemorySession, MemorySessionError};
 #[cfg(feature = "sqlite-storage")]
 pub use sqlite::{SqliteSession, SqliteSessionError};
+#[cfg(feature = "turso-storage")]
+pub use turso::{TursoSession, TursoSessionError};

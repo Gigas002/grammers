@@ -15,9 +15,13 @@ Used to log messages during update processing.
 
 Used to test that this file lists all dependencies from `Cargo.toml`.
 
-## libsql
+## rusqlite
 
-SQLite-based session storage.
+_Optional (default)._ SQLite-based session storage backed by system `libsqlite3`.
+
+## turso
+
+_Optional._ Experimental pure-Rust SQLite-compatible session storage.
 
 ## serde
 
@@ -29,4 +33,4 @@ _Optional._ Provides custom serialization helpers
 
 ## tokio
 
-Asynchronous locks and runtime for testing asynchronous `Session` implementations.
+Asynchronous locks for `turso` session storage and runtime for testing asynchronous `Session` implementations.
