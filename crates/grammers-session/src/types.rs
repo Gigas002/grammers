@@ -8,6 +8,7 @@
 
 //! Session type definitions.
 
+use std::fmt;
 use std::net::{SocketAddrV4, SocketAddrV6};
 
 pub use crate::peer::{ChannelKind, PeerAuth, PeerId, PeerInfo, PeerKind, PeerRef};
@@ -16,7 +17,7 @@ pub use crate::peer::{ChannelKind, PeerAuth, PeerId, PeerInfo, PeerKind, PeerRef
 ///
 /// This is very similar to Telegram's own `dcOption` type, except it also
 /// contains the permanent authentication key and serves as a stable interface.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", serde_with::serde_as)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DcOption {
@@ -42,6 +43,17 @@ pub struct DcOption {
     #[cfg(feature = "serde")]
     #[serde_as(as = "Option<serde_with::hex::Hex>")]
     pub auth_key: Option<[u8; 256]>,
+}
+
+impl fmt::Debug for DcOption {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DcOption")
+            .field("id", &self.id)
+            .field("ipv4", &self.ipv4)
+            .field("ipv6", &self.ipv6)
+            .field("auth_key", &self.auth_key.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 /// Full update state needed to process updates in order without gaps.

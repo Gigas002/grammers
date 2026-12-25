@@ -123,6 +123,9 @@ pub enum DeserializeError {
     /// The server's Authorization Key did not match our expectations.
     BadAuthKey { got: i64, expected: i64 },
 
+    /// The server's session ID did not match our active session.
+    BadSessionId { got: i64, expected: i64 },
+
     /// The server's message ID did not match our expectations.
     BadMessageId { got: i64 },
 
@@ -159,6 +162,9 @@ impl fmt::Display for DeserializeError {
         match *self {
             Self::BadAuthKey { got, expected } => {
                 write!(f, "bad server auth key (got {got}, expected {expected})")
+            }
+            Self::BadSessionId { got, expected } => {
+                write!(f, "bad server session id (got {got}, expected {expected})")
             }
             Self::BadMessageId { got } => write!(f, "bad server message id (got {got})"),
             Self::NegativeMessageLength { got } => {

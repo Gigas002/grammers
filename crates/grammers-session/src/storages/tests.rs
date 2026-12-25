@@ -334,3 +334,80 @@ fn exercise_turso_session_cold_reopen() {
             assert!(reopened.peer(PeerId::self_user()).await.unwrap().is_some());
         });
 }
+
+#[test]
+fn dc_option_debug_redacts_auth_key() {
+    let opt = DcOption {
+        id: 2,
+        ipv4: SocketAddrV4::new(Ipv4Addr::new(149, 154, 167, 51), 443),
+        ipv6: SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, 443, 0, 0),
+        auth_key: Some([0xAB; 256]),
+    };
+    let dbg = format!("{opt:?}");
+    assert!(dbg.contains("[REDACTED]"), "expected redaction in {dbg}");
+    assert!(!dbg.contains("171"), "raw auth_key byte leaked in {dbg}");
+}
+
+#[cfg(all(feature = "sqlite-storage", feature = "turso-storage"))]
+#[test]
+#[ignore = "performance benchmark; run with cargo test -p grammers-session --release --all-features -- --ignored --nocapture"]
+fn bench_sqlite_vs_turso_session() {
+    use std::time::Instant;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+
+    rt.block_on(async {
+        let peers: Vec<PeerInfo> = (1..=1_000_i64)
+            .map(|id| PeerInfo::Channel {
+                id,
+                auth: Some(PeerAuth::from_hash(id * 31)),
+                kind: Some(ChannelKind::Megagroup),
+            })
+            .collect();
+
+        // SQLite (rusqlite)
+        let sqlite_tmp = TempDbFile::new("bench-sqlite");
+        let sqlite = SqliteSession::open(&sqlite_tmp.0).await.unwrap();
+        let t0 = Instant::now();
+        sqlite.cache_peers(peers.clone()).await.unwrap();
+        let sqlite_write_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+        let t1 = Instant::now();
+        for id in 1..=1_000_i64 {
+            assert!(
+                sqlite
+                    .peer(PeerId::channel_unchecked(id))
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let sqlite_read_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+        // Turso
+        let turso_tmp = TempDbFile::new("bench-turso");
+        let turso = TursoSession::open(&turso_tmp.0).await.unwrap();
+        let t2 = Instant::now();
+        turso.cache_peers(peers).await.unwrap();
+        let turso_write_ms = t2.elapsed().as_secs_f64() * 1000.0;
+
+        let t3 = Instant::now();
+        for id in 1..=1_000_i64 {
+            assert!(
+                turso
+                    .peer(PeerId::channel_unchecked(id))
+                    .await
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let turso_read_ms = t3.elapsed().as_secs_f64() * 1000.0;
+
+        println!(
+            "BENCH grammers-session (1000 peers): SQLite write={sqlite_write_ms:.2}ms read={sqlite_read_ms:.2}ms | Turso write={turso_write_ms:.2}ms read={turso_read_ms:.2}ms"
+        );
+    });
+}

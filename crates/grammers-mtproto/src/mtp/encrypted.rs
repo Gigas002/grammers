@@ -924,7 +924,9 @@ impl Encrypted {
     }
 
     fn handle_future_salt(&mut self, _message: manual_tl::Message) -> Result<(), DeserializeError> {
-        panic!("no request should trigger a `future_salt` result")
+        Err(DeserializeError::UnexpectedConstructor {
+            id: tl::types::FutureSalt::CONSTRUCTOR_ID,
+        })
     }
 
     /// **[Ping Messages (PING/PONG)]**
@@ -1106,7 +1108,9 @@ impl Encrypted {
     ///
     /// [Message Copies]: https://core.telegram.org/mtproto/service_messages#message-copies
     fn handle_msg_copy(&self, _message: manual_tl::Message) -> Result<(), DeserializeError> {
-        panic!("msg_copy should not be used")
+        Err(DeserializeError::UnexpectedConstructor {
+            id: manual_tl::MessageCopy::CONSTRUCTOR_ID,
+        })
     }
 
     /// **[Packed Object]**
@@ -1322,7 +1326,10 @@ impl Mtp for Encrypted {
         let _salt = i64::deserialize(&mut buffer)?;
         let session_id = i64::deserialize(&mut buffer)?;
         if session_id != self.session_id {
-            panic!("wrong session id");
+            return Err(DeserializeError::BadSessionId {
+                got: session_id,
+                expected: self.session_id,
+            });
         }
 
         self.process_message(manual_tl::Message::deserialize(&mut buffer)?)?;
@@ -1521,5 +1528,70 @@ mod tests {
             mtproto.finalize_plain(&mut buffer);
             assert!(buffer.as_ref().windows(4).any(|w| w == GZIP_PACKED_HEADER));
         }
+    }
+
+    #[test]
+    fn rejects_mismatched_session_id_and_unexpected_service_frames_without_panicking() {
+        let mut mtproto = Encrypted::build().finish(auth_key());
+        // Direct calls to unexpected service handlers must return Err, not panic.
+        assert!(matches!(
+            mtproto.handle_future_salt(manual_tl::Message {
+                msg_id: 1,
+                seq_no: 0,
+                body: Vec::new(),
+            }),
+            Err(DeserializeError::UnexpectedConstructor { .. })
+        ));
+        assert!(matches!(
+            mtproto.handle_msg_copy(manual_tl::Message {
+                msg_id: 1,
+                seq_no: 0,
+                body: Vec::new(),
+            }),
+            Err(DeserializeError::UnexpectedConstructor { .. })
+        ));
+
+        // Craft a server-side encrypted packet with a mismatched session_id (x = 8).
+        let wrong_session_id = mtproto.session_id.wrapping_add(1);
+        let mut plain = Vec::with_capacity(48);
+        plain.extend_from_slice(&0i64.to_le_bytes()); // salt
+        plain.extend_from_slice(&wrong_session_id.to_le_bytes());
+        plain.extend_from_slice(&1i64.to_le_bytes()); // msg_id
+        plain.extend_from_slice(&0i32.to_le_bytes()); // seq_no
+        plain.extend_from_slice(&4i32.to_le_bytes()); // len
+        plain.extend_from_slice(&[0u8; 4]); // body (36 bytes total)
+        plain.extend_from_slice(&[0x33u8; 12]); // 12 bytes padding -> 48 bytes (divisible by 16)
+
+        let key = grammers_crypto::AuthKey::from_bytes(auth_key());
+        let key_bytes = key.to_bytes();
+        let msg_key_large =
+            grammers_crypto::sha256_concat(&[&key_bytes[88 + 8..88 + 8 + 32], &plain]);
+        let msg_key: [u8; 16] = msg_key_large[8..24].try_into().unwrap();
+        let a = grammers_crypto::sha256_concat(&[&msg_key, &key_bytes[8..8 + 36]]);
+        let b = grammers_crypto::sha256_concat(&[&key_bytes[40 + 8..40 + 8 + 36], &msg_key]);
+        let mut aes_key = [0u8; 32];
+        aes_key[0..8].copy_from_slice(&a[0..8]);
+        aes_key[8..24].copy_from_slice(&b[8..24]);
+        aes_key[24..32].copy_from_slice(&a[24..32]);
+        let mut aes_iv = [0u8; 32];
+        aes_iv[0..8].copy_from_slice(&b[0..8]);
+        aes_iv[8..24].copy_from_slice(&a[8..24]);
+        aes_iv[24..32].copy_from_slice(&b[24..32]);
+
+        let mut ciphertext = plain;
+        grammers_crypto::aes::ige_encrypt(&mut ciphertext, &aes_key, &aes_iv);
+        let mut packet = Vec::with_capacity(24 + ciphertext.len());
+        packet.extend_from_slice(&key.key_id());
+        packet.extend_from_slice(&msg_key);
+        packet.extend_from_slice(&ciphertext);
+
+        let err = mtproto.deserialize(&mut packet).unwrap_err();
+        assert_eq!(
+            err,
+            DeserializeError::BadSessionId {
+                got: wrong_session_id,
+                expected: mtproto.session_id,
+            }
+        );
     }
 }

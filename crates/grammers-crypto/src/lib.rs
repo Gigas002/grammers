@@ -28,6 +28,16 @@ pub use dh::check_dh_prime;
 pub use factorize::factorize;
 pub use obfuscated::ObfuscatedCipher;
 
+/// Computes `SHA-256` over the concatenation of `parts`.
+pub fn sha256_concat(parts: &[&[u8]]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update(part);
+    }
+    hasher.finalize().into()
+}
+
 /// The error type for [`decrypt_data_v2`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Error {
