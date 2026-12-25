@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Install system SQLite dev library
+        run: sudo apt-get update && sudo apt-get install -y libsqlite3-dev
+      - name: Format, crates, clippy, tests, docs
+        run: |
+          scripts/gates.sh fmt
+          scripts/gates.sh crates
+          scripts/gates.sh clippy default
+          scripts/gates.sh test default
+          scripts/gates.sh doc

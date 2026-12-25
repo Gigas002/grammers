@@ -1,0 +1,16 @@
+[default]
+extend-ignore-re = ["`[0-9a-f]{7,40}`"]
+
+[default.extend-words]
+grammers = "grammers"
+GRAMMERS = "GRAMMERS"
+mtproto = "mtproto"
+MTProto = "MTProto"
+mtsender = "mtsender"
+tl = "tl"
+ba = "ba"
+ser = "ser"
+ot = "ot"
+
+[files]
+extend-exclude = ["target/", "crates/grammers-tl-types/tl/"]

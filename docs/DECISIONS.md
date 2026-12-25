@@ -1,0 +1,11 @@
+# Decisions
+
+- **2026-12-25 — Independent fork starting from Lonami `master` (`b2840bd`, Layer 237)**:
+  - Maintained independently under `crates/` with `rust-template` gates (`scripts/gates.sh`, `crates/README.md`, `deny.toml`, `forbid(unsafe_code)`).
+  - Reviewed `xD-Mohamed/grammers` for ideas: static/compact TL framing, encryption-only obfuscated CTR schedule optimization, HTTP & MTProto proxy support, and loopback sender testing.
+- **2026-12-25 — Constant-time `crypto-bigint` + `zeroize` over `num-bigint` / `glass_pumpkin`**:
+  - Replaces heap-allocated variable-time `num-bigint` and `glass_pumpkin` in RSA, DH, 2FA SRP, and prime checks with `crypto-bigint` + `zeroize`, comparing against original test vectors and negative MTProto security checks.
+- **2026-12-25 — `rusqlite` default storage (system `libsqlite3`) + optional `turso`**:
+  - Replaces `libsql` in `grammers-session` with `rusqlite` (default `sqlite-storage`, linked to system `libsqlite3`) and optional `turso-storage` (`turso`, `default-features = false`), sharing one storage test suite.
+- **2026-12-25 — Optional client/sender/TL metadata crates & CDN error handling**:
+  - Makes `os_info`, `locate-locale`, `mime_guess`, and `grammers-tl-types` heavy defaults optional; returns typed `InvocationError` / `io::Error` instead of panicking on `File::CdnRedirect`; adds HTTP CONNECT and MTProto (`dd`/`ee`) proxy support in `grammers-mtsender`.
