@@ -84,7 +84,7 @@ fn write_struct<W: Write>(
     if config.impl_serde {
         writeln!(
             file,
-            "{indent}#[derive(serde_derive::Serialize, serde_derive::Deserialize)]"
+            "{indent}#[derive(serde::Serialize, serde::Deserialize)]"
         )?;
     }
 

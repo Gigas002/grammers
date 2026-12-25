@@ -10,7 +10,7 @@ keywords = ["telegram", "tl"]
 categories = ["parser-implementations"]
 
 [dependencies]
-crc32fast = "1.5.4"
+crc32fast.workspace = true
 
 [lints]
 workspace = true

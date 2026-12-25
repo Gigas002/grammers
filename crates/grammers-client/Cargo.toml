@@ -19,7 +19,7 @@ mime-guess = ["dep:mime_guess"]
 default = ["fs", "mime-guess"]
 
 [dependencies]
-futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
+futures-util.workspace = true
 grammers-crypto.workspace = true
 grammers-mtsender.workspace = true
 grammers-session.workspace = true
@@ -30,18 +30,18 @@ grammers-tl-types = { workspace = true, features = [
     "tl-api",
     "tl-mtproto",
 ] }
-html5ever = { version = "0.40.1", optional = true }
-jiff = "0.2.40"
-md5 = "0.8.1"
-mime_guess = { version = "2.0.5", optional = true }
-pin-project-lite = "0.2"
-pulldown-cmark = { version = "0.13.6", default-features = false, optional = true }
-tokio = { version = "1.54.1", default-features = false, features = ["rt", "macros"] }
+html5ever = { workspace = true, optional = true }
+jiff.workspace = true
+md5.workspace = true
+mime_guess = { workspace = true, optional = true }
+pin-project-lite.workspace = true
+pulldown-cmark = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["rt", "macros"] }
 tracing.workspace = true
-url = { version = "2.5.8", optional = true }
+url = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { version = "1.54.1", default-features = false, features = ["signal"] }
+tokio = { workspace = true, features = ["signal"] }
 tracing-subscriber.workspace = true
 
 [[example]]

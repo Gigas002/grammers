@@ -23,16 +23,16 @@ grammers-tl-types = { workspace = true, features = [
     "tl-api",
 ] }
 
-rusqlite = { version = "0.44", optional = true }
-turso = { version = "0.8", default-features = false, optional = true }
-tokio = { version = "1.54.1", default-features = false, features = ["sync"], optional = true }
+rusqlite = { workspace = true, optional = true }
+turso = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["sync"], optional = true }
 tracing.workspace = true
 
-serde = { version = "1", features = ["derive"], optional = true }
-serde_with = { version = "3", features = ["hex"], optional = true }
+serde = { workspace = true, optional = true }
+serde_with = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { version = "1.54.1", default-features = false, features = ["sync", "rt"] }
+tokio = { workspace = true, features = ["sync", "rt"] }
 
 [lints]
 workspace = true

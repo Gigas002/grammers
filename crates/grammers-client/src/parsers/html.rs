@@ -516,7 +516,7 @@ fn parse_timestamp(s: &str) -> Option<Timestamp> {
         .offset_conflict(tz::OffsetConflict::AlwaysTimeZone)
         .disambiguation(tz::Disambiguation::Compatible);
 
-    if let Ok(zdt) = PARSER.parse_zoned(s) {
+    if let Ok(zdt) = PARSER.parse_zoned_datetime(s) {
         return Some(zdt.timestamp());
     }
 

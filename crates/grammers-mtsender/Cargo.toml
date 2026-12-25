@@ -16,7 +16,7 @@ locate-locale = ["dep:locate-locale"]
 proxy = ["dep:tokio-socks", "dep:url", "dep:base64"]
 
 [dependencies]
-bytes = "1.12.1"
+bytes.workspace = true
 grammers-mtproto.workspace = true
 grammers-session.workspace = true
 grammers-tl-types = { workspace = true, features = [
@@ -27,17 +27,17 @@ grammers-tl-types = { workspace = true, features = [
     "tl-api",
     "tl-mtproto",
 ] }
-locate-locale = { version = "0.2.0", optional = true }
-os_info = { version = "3.15.0", default-features = false, optional = true }
-tokio = { version = "1.54.1", default-features = false, features = ["io-util", "sync", "time", "net", "macros", "rt"] }
+locate-locale = { workspace = true, optional = true }
+os_info = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["io-util", "sync", "time", "net", "macros", "rt"] }
 tracing.workspace = true
 
-base64 = { version = "0.23", optional = true }
-tokio-socks = { version = "0.5.3", optional = true }
-url = { version = "2.5.8", optional = true }
+base64 = { workspace = true, optional = true }
+tokio-socks = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
 
 [dev-dependencies]
-socks5-server = "0.10.1"
+socks5-server.workspace = true
 tracing-subscriber.workspace = true
 
 [lints]
