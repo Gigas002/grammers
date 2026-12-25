@@ -267,6 +267,7 @@ impl InputMessage {
     /// # Examples
     ///
     /// ```
+    /// # #[cfg(feature = "fs")]
     /// async fn f(client: &mut grammers_client::Client) -> Result<(), Box<dyn std::error::Error>> {
     ///     use grammers_client::message::InputMessage;
     ///
@@ -311,6 +312,7 @@ impl InputMessage {
     /// # Examples
     ///
     /// ```
+    /// # #[cfg(feature = "fs")]
     /// # async fn f(client: &mut grammers_client::Client) -> Result<(), Box<dyn std::error::Error>> {
     /// # let audio = client.upload_file("audio.flac").await?;
     /// #
@@ -394,12 +396,14 @@ impl InputMessage {
     /// Return the mime type string for the given file.
     fn get_file_mime(&self, file: &Uploaded) -> String {
         if let Some(mime) = self.mime_type.as_ref() {
-            mime.clone()
-        } else if let Some(mime) = mime_guess::from_path(file.name()).first() {
-            mime.essence_str().to_string()
-        } else {
-            "application/octet-stream".to_string()
+            return mime.clone();
         }
+        #[cfg(feature = "mime-guess")]
+        if let Some(mime) = mime_guess::from_path(file.name()).first() {
+            return mime.essence_str().to_string();
+        }
+        let _ = file;
+        "application/octet-stream".to_string()
     }
 }
 

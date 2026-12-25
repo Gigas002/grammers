@@ -48,51 +48,63 @@ impl NetStream {
         addr: &std::net::SocketAddr,
         proxy_url: &str,
     ) -> Result<NetStream, std::io::Error> {
-        use std::{
-            io::{self, ErrorKind},
-            net::{IpAddr, SocketAddr},
-        };
-
-        use hickory_resolver::Resolver;
-        use url::Host;
+        use std::io::{self, ErrorKind};
 
         let proxy = url::Url::parse(proxy_url)
             .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
+
+        if super::mtproxy::is_mtproxy_parsed(&proxy) {
+            let spec = super::mtproxy::parse_url(&proxy)?;
+            let proxy_addr = resolve_proxy_host(&spec.host, spec.port).await?;
+            let stream = TcpStream::connect(proxy_addr).await?;
+            let _ = stream.set_nodelay(true);
+            return Ok(NetStream::Tcp(stream));
+        }
+
         let scheme = proxy.scheme();
-        let host = proxy.host().ok_or(io::Error::new(
-            ErrorKind::NotFound,
-            format!("proxy host is missing from url: {}", proxy_url),
-        ))?;
-        let port = proxy.port().ok_or(io::Error::new(
-            ErrorKind::NotFound,
-            format!("proxy port is missing from url: {}", proxy_url),
-        ))?;
-        let username = proxy.username();
-        let password = proxy.password().unwrap_or("");
-        let socks_addr = match host {
-            Host::Domain(domain) => {
-                let resolver = Resolver::builder_tokio().unwrap().build().unwrap();
-                let response = resolver
-                    .lookup_ip(domain)
-                    .await
-                    .map_err(|err| io::Error::new(ErrorKind::Other, err))?;
-                let socks_ip_addr = response.iter().next().ok_or(io::Error::new(
-                    ErrorKind::NotFound,
-                    format!("proxy host did not return any ip address: {}", domain),
-                ))?;
-                SocketAddr::new(socks_ip_addr, port)
-            }
-            Host::Ipv4(v4) => SocketAddr::new(IpAddr::from(v4), port),
-            Host::Ipv6(v6) => SocketAddr::new(IpAddr::from(v6), port),
-        };
+        if !matches!(scheme, "socks5" | "socks5h" | "http") {
+            return Err(io::Error::new(
+                ErrorKind::ConnectionAborted,
+                format!("proxy scheme not supported: {scheme}"),
+            ));
+        }
+
+        let host = proxy
+            .host()
+            .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "proxy host is missing from url"))?;
+        let port = proxy
+            .port_or_known_default()
+            .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "proxy port is missing from url"))?;
+        let username = super::http_connect::percent_decode(proxy.username())?;
+        let password = super::http_connect::percent_decode(proxy.password().unwrap_or(""))?;
 
         match scheme {
-            "socks5" => {
+            "http" => {
+                if !matches!(proxy.path(), "" | "/")
+                    || proxy.query().is_some()
+                    || proxy.fragment().is_some()
+                {
+                    return Err(io::Error::new(
+                        ErrorKind::InvalidInput,
+                        "HTTP proxy URL cannot have a path, query, or fragment",
+                    ));
+                }
+                let authenticate = !username.is_empty() || proxy.password().is_some();
+                let request =
+                    super::http_connect::build_request(addr, &username, &password, authenticate)?;
+                let proxy_addr = resolve_proxy_host(&host.to_string(), port).await?;
+                let mut stream = TcpStream::connect(proxy_addr).await?;
+                let _ = stream.set_nodelay(true);
+                super::http_connect::handshake(&mut stream, &request).await?;
+                Ok(NetStream::Tcp(stream))
+            }
+            "socks5" | "socks5h" => {
+                let proxy_addr = resolve_proxy_host(&host.to_string(), port).await?;
                 let stream = if username.is_empty() {
-                    tokio_socks::tcp::Socks5Stream::connect(socks_addr, addr).await
+                    tokio_socks::tcp::Socks5Stream::connect(proxy_addr, addr).await
                 } else {
                     tokio_socks::tcp::Socks5Stream::connect_with_password(
-                        socks_addr, addr, username, password,
+                        proxy_addr, addr, &username, &password,
                     )
                     .await
                 }
@@ -100,10 +112,7 @@ impl NetStream {
                 let _ = stream.set_nodelay(true);
                 Ok(NetStream::ProxySocks5(stream))
             }
-            scheme => Err(io::Error::new(
-                ErrorKind::ConnectionAborted,
-                format!("proxy scheme not supported: {}", scheme),
-            )),
+            _ => unreachable!(),
         }
     }
 
@@ -114,4 +123,28 @@ impl NetStream {
             Self::ProxySocks5(stream) => stream.shutdown().await,
         }
     }
+}
+
+#[cfg(feature = "proxy")]
+async fn resolve_proxy_host(host: &str, port: u16) -> std::io::Result<std::net::SocketAddr> {
+    use std::io::{self, ErrorKind};
+    use std::net::{IpAddr, SocketAddr};
+
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(SocketAddr::new(ip, port));
+    }
+
+    tokio::net::lookup_host((host, port))
+        .await?
+        .next()
+        .ok_or_else(|| {
+            io::Error::new(
+                ErrorKind::NotFound,
+                format!("proxy host did not return any ip address: {host}"),
+            )
+        })
 }

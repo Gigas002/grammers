@@ -6,12 +6,18 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+#[cfg(feature = "proxy")]
+pub(crate) mod http_connect;
+#[cfg(feature = "proxy")]
+pub(crate) mod mtproxy;
 mod tcp;
+
+use std::fmt;
 
 pub use tcp::NetStream;
 
 /// Represents a socket address which may be proxied.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum ServerAddr {
     /// Socket address whose connection should be proxied.
     #[cfg(feature = "proxy")]
@@ -21,4 +27,18 @@ pub enum ServerAddr {
     },
     /// Proxy address for direct connection.
     Tcp { address: std::net::SocketAddr },
+}
+
+impl fmt::Debug for ServerAddr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            #[cfg(feature = "proxy")]
+            Self::Proxied { address, .. } => f
+                .debug_struct("Proxied")
+                .field("address", address)
+                .field("proxy", &"[REDACTED]")
+                .finish(),
+            Self::Tcp { address } => f.debug_struct("Tcp").field("address", address).finish(),
+        }
+    }
 }

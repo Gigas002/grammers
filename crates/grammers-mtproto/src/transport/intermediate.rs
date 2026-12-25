@@ -89,6 +89,100 @@ impl Tagged for Intermediate {
     }
 }
 
+/// A padded variant of the [intermediate transport], used by `dd`-prefixed
+/// MTProto proxies (`0xdd_dd_dd_dd`).
+pub struct PaddedIntermediate {
+    init: bool,
+}
+
+#[allow(clippy::new_without_default)]
+impl PaddedIntermediate {
+    const TAG: [u8; 4] = [0xdd, 0xdd, 0xdd, 0xdd];
+
+    pub fn new() -> Self {
+        Self { init: false }
+    }
+}
+
+impl Transport for PaddedIntermediate {
+    fn pack(&mut self, buffer: &mut DequeBuffer<u8>) {
+        let len = buffer.len();
+        assert_eq!(len % 4, 0);
+
+        let mut pad = [0u8; 16];
+        getrandom::fill(&mut pad).expect("OS RNG unavailable for padded intermediate transport");
+        let pad_len = usize::from(pad[0] & 0x0f);
+        buffer.extend_back(&pad[..pad_len]);
+
+        let total = buffer.len();
+        buffer.extend_front(&(total as i32).to_le_bytes());
+
+        if !self.init {
+            buffer.extend_front(&Self::TAG);
+            self.init = true;
+        }
+    }
+
+    fn unpack(&mut self, buffer: &mut [u8]) -> Result<UnpackedOffset, Error> {
+        if buffer.len() < 4 {
+            return Err(Error::MissingBytes);
+        }
+
+        let len = i32::from_le_bytes(buffer[0..4].try_into().unwrap());
+        if len < 4 {
+            return Err(Error::BadLen { got: len });
+        }
+        let len_usize = len as usize;
+        if buffer.len() < 4 + len_usize {
+            return Err(Error::MissingBytes);
+        }
+
+        let payload = &buffer[4..4 + len_usize];
+        if len_usize < 20 {
+            let status = i32::from_le_bytes(payload[..4].try_into().unwrap());
+            return if status < 0 {
+                Err(Error::BadStatus {
+                    status: status.wrapping_neg() as u32,
+                })
+            } else {
+                Err(Error::BadLen { got: len })
+            };
+        }
+
+        // Strip trailing 0..=15 random padding bytes based on MTProto packet framing.
+        let payload_len = if payload[..8] == [0u8; 8] {
+            let body_len = i32::from_le_bytes(payload[16..20].try_into().unwrap());
+            if body_len <= 0 || body_len % 4 != 0 {
+                return Err(Error::BadLen { got: body_len });
+            }
+            20usize
+                .checked_add(body_len as usize)
+                .ok_or(Error::BadLen { got: body_len })?
+        } else {
+            if len_usize < 40 {
+                return Err(Error::BadLen { got: len });
+            }
+            24 + ((len_usize - 24) / 16) * 16
+        };
+
+        if payload_len > len_usize || len_usize - payload_len > 15 {
+            return Err(Error::BadLen { got: len });
+        }
+
+        Ok(UnpackedOffset {
+            data_range: 4..4 + payload_len,
+            next_offset: 4 + len_usize,
+        })
+    }
+}
+
+impl Tagged for PaddedIntermediate {
+    fn init_tag(&mut self) -> [u8; 4] {
+        self.init = true;
+        Self::TAG
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

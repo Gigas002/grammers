@@ -152,9 +152,8 @@ impl SqliteSession {
         let mut db = Database(conn);
         db.init(is_memory)?;
 
-        let home_dc = db
-            .0
-            .query_row("SELECT dc_id FROM dc_home LIMIT 1", [], |row| {
+        let home_dc =
+            db.0.query_row("SELECT dc_id FROM dc_home LIMIT 1", [], |row| {
                 row.get::<_, i32>(0)
             })
             .optional()?
@@ -162,9 +161,8 @@ impl SqliteSession {
 
         let mut dc_options = HashMap::new();
         {
-            let mut stmt = db
-                .0
-                .prepare("SELECT dc_id, ipv4, ipv6, auth_key FROM dc_option")?;
+            let mut stmt =
+                db.0.prepare("SELECT dc_id, ipv4, ipv6, auth_key FROM dc_option")?;
             let rows = stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, i32>(0)?,
@@ -175,12 +173,13 @@ impl SqliteSession {
             })?;
             for row in rows {
                 let (id, ipv4, ipv6, auth_key) = row?;
-                let auth_key = match auth_key {
-                    None => None,
-                    Some(bytes) => Some(bytes.try_into().map_err(|v: Vec<u8>| {
-                        SqliteSessionError::InvalidAuthKeyLength(v.len())
-                    })?),
-                };
+                let auth_key =
+                    match auth_key {
+                        None => None,
+                        Some(bytes) => Some(bytes.try_into().map_err(|v: Vec<u8>| {
+                            SqliteSessionError::InvalidAuthKeyLength(v.len())
+                        })?),
+                    };
                 dc_options.insert(
                     id,
                     DcOption {
@@ -354,9 +353,8 @@ impl Session for SqliteSession {
                 .database
                 .lock()
                 .map_err(|_| SqliteSessionError::Poisoned)?;
-            let mut state = db
-                .0
-                .query_row(
+            let mut state =
+                db.0.query_row(
                     "SELECT pts, qts, date, seq FROM update_state LIMIT 1",
                     [],
                     |row| {
@@ -431,10 +429,7 @@ impl Session for SqliteSession {
                     }
                 }
                 UpdateState::Secondary { qts } => {
-                    let updated = tx.execute(
-                        "UPDATE update_state SET qts = ?1",
-                        params![qts],
-                    )?;
+                    let updated = tx.execute("UPDATE update_state SET qts = ?1", params![qts])?;
                     if updated == 0 {
                         tx.execute(
                             "INSERT INTO update_state (pts, qts, date, seq) VALUES (0, ?1, 0, 0)",

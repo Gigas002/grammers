@@ -412,7 +412,16 @@ impl SenderPoolRunner {
         &mut self,
         dc_option: &DcOption,
     ) -> Result<Sender<Box<dyn transport::Transport + Send>, mtp::Encrypted>, InvocationError> {
-        let transport = &self.connection_params.transport;
+        let make_transport = || -> Result<Box<dyn transport::Transport + Send>, InvocationError> {
+            #[cfg(feature = "proxy")]
+            if let Some(proxy) = self.connection_params.proxy_url.as_deref()
+                && crate::net::mtproxy::is_mtproxy_url(proxy)
+            {
+                return crate::net::mtproxy::transport_for_proxy(proxy, dc_option.id as i16)
+                    .map_err(InvocationError::Io);
+            }
+            Ok((self.connection_params.transport)())
+        };
 
         let address = if self.connection_params.use_ipv6 {
             dc_option.ipv6.into()
@@ -448,17 +457,17 @@ impl SenderPoolRunner {
         };
 
         let mut sender = if let Some(auth_key) = dc_option.auth_key {
-            connect_with_auth(transport(), addr(), auth_key)
+            connect_with_auth(make_transport()?, addr(), auth_key)
                 .await
                 .map_err(InvocationError::Io)?
         } else {
-            connect(transport(), addr()).await?
+            connect(make_transport()?, addr()).await?
         };
 
         let enums::Config::Config(remote_config) = match sender.invoke(&init_connection).await {
             Ok(config) => config,
             Err(InvocationError::Transport(transport::Error::BadStatus { status: 404 })) => {
-                sender = connect(transport(), addr()).await?;
+                sender = connect(make_transport()?, addr()).await?;
                 sender.invoke(&init_connection).await?
             }
             Err(e) => return Err(e),

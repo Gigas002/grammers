@@ -18,7 +18,8 @@ html = ["dep:html5ever"]
 proxy = ["grammers-mtsender/proxy"]
 parse_invite_link = ["dep:url"]
 fs = ["tokio/fs"]
-default = ["fs"]
+mime-guess = ["dep:mime_guess"]
+default = ["fs", "mime-guess"]
 
 [dependencies]
 futures-util = { version = "0.3.34", default-features = false, features = [
@@ -33,7 +34,7 @@ grammers-tl-types = { path = "../grammers-tl-types", version = "0.12.0", feature
 html5ever = { version = "0.40.1", optional = true }
 jiff = "0.2.40"
 md5 = "0.8.1"
-mime_guess = "2.0.5"
+mime_guess = { version = "2.0.5", optional = true }
 pin-project-lite = "0.2"
 pulldown-cmark = { version = "0.13.6", default-features = false, optional = true }
 tokio = { version = "1.54.1", default-features = false, features = [
@@ -59,7 +60,7 @@ required-features = ["grammers-session/sqlite-storage"]
 
 [[example]]
 name = "downloader"
-required-features = ["grammers-session/sqlite-storage"]
+required-features = ["grammers-session/sqlite-storage", "mime-guess"]
 
 [[example]]
 name = "dialogs"

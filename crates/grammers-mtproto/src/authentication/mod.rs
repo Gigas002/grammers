@@ -505,8 +505,8 @@ fn do_step3(
     let b: Zeroizing<[u8; 256]> = Zeroizing::new(random_bytes[..256].try_into().unwrap());
     let g_b = dh::modpow_u32(server_dh_inner.g as u32, &b, &dh_prime_bytes)
         .ok_or(Error::InvalidDhPrime)?;
-    let gab = dh::modpow(&server_dh_inner.g_a, &b, &dh_prime_bytes)
-        .ok_or(Error::GParameterOutOfRange)?;
+    let gab =
+        dh::modpow(&server_dh_inner.g_a, &b, &dh_prime_bytes).ok_or(Error::GParameterOutOfRange)?;
 
     // Remove the now-used first part from our available random data.
     let random_bytes = {

@@ -211,12 +211,13 @@ impl TursoSession {
                 let id = col_i64(&row, 0)? as i32;
                 let ipv4 = col_text(&row, 1)?;
                 let ipv6 = col_text(&row, 2)?;
-                let auth_key = match col_opt_blob(&row, 3)? {
-                    None => None,
-                    Some(bytes) => Some(bytes.try_into().map_err(|v: Vec<u8>| {
-                        TursoSessionError::InvalidAuthKeyLength(v.len())
-                    })?),
-                };
+                let auth_key =
+                    match col_opt_blob(&row, 3)? {
+                        None => None,
+                        Some(bytes) => Some(bytes.try_into().map_err(|v: Vec<u8>| {
+                            TursoSessionError::InvalidAuthKeyLength(v.len())
+                        })?),
+                    };
                 dc_options.insert(
                     id,
                     DcOption {
@@ -351,7 +352,9 @@ impl Session for TursoSession {
                 peer
             };
             let peer_id = peer.id().bot_api_dialog_id_unchecked();
-            let hash = peer.auth().map_or(Value::Null, |a| Value::Integer(a.hash()));
+            let hash = peer
+                .auth()
+                .map_or(Value::Null, |a| Value::Integer(a.hash()));
             let subtype = encode_peer_subtype(&peer).map_or(Value::Null, Value::Integer);
             db.conn
                 .execute(

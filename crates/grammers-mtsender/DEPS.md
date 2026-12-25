@@ -51,15 +51,15 @@ Used to test that this file lists all dependencies from `Cargo.toml`.
 
 ## url
 
-Used to parse the optional proxy URL.
-
-## hickory-resolver
-
-Used to look up the IP address of the proxy host if a domain is provided.
+_Optional (`proxy`)._ Used to parse the optional proxy URL.
 
 ## tokio-socks
 
-SOCKS5 proxy support.
+_Optional (`proxy`)._ SOCKS5 proxy support.
+
+## base64
+
+_Optional (`proxy`)._ Encodes HTTP proxy `Basic` credentials and decodes base64 MTProto proxy secrets.
 
 ## socks5-server
 

@@ -44,13 +44,13 @@ pub struct ConnectionParams {
 
     /// URL of the proxy to use. Requires the `proxy` feature to be enabled.
     ///
-    /// The scheme must be `socks5`. Username and password are optional, e.g.:
-    /// - socks5://127.0.0.1:1234
-    /// - socks5://username:password@example.com:5678
+    /// Supported schemes:
+    /// - `socks5://[username:password@]host:port` (and `socks5h://`)
+    /// - `http://[username:password@]host:port` (HTTP `CONNECT` tunnel)
+    /// - `mtproto://secret@host:port`, `mtproxy://host:port?secret=...`, `tg://proxy?server=...&port=...&secret=...`
     ///
     /// Both a host and port must be provided. If a domain is used for the host, its address will be looked up,
-    /// and the first IP address found will be used. If a different IP address should be used, consider resolving
-    /// the host manually and selecting an IP address of your choice.
+    /// and the first IP address found will be used.
     #[cfg(feature = "proxy")]
     pub proxy_url: Option<String>,
 
@@ -126,12 +126,24 @@ impl Default for ConnectionParams {
     ///
     /// [`AutoSleep::default`]: super::AutoSleep::default
     fn default() -> Self {
-        let info = os_info::get();
+        #[cfg(feature = "os-info")]
+        let (device_model, system_version) = {
+            let info = os_info::get();
+            (
+                format!("{} {}", info.os_type(), info.bitness()),
+                info.version().to_string(),
+            )
+        };
+        #[cfg(not(feature = "os-info"))]
+        let (device_model, system_version) = (
+            format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+            std::env::consts::OS.to_string(),
+        );
 
         let mut system_lang_code = String::new();
         let mut lang_code = String::new();
 
-        #[cfg(not(target_os = "android"))]
+        #[cfg(all(feature = "locate-locale", not(target_os = "android")))]
         {
             system_lang_code.push_str(&locate_locale::system());
             lang_code.push_str(&locate_locale::user());
@@ -144,8 +156,8 @@ impl Default for ConnectionParams {
         }
 
         Self {
-            device_model: format!("{} {}", info.os_type(), info.bitness()),
-            system_version: info.version().to_string(),
+            device_model,
+            system_version,
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             system_lang_code,
             lang_code,

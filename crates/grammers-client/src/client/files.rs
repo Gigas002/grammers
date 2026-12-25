@@ -33,6 +33,16 @@ const FILE_MIGRATE_ERROR: i32 = 303;
 const BIG_FILE_SIZE: usize = 10 * 1024 * 1024;
 const WORKER_COUNT: usize = 4;
 
+fn extract_file_bytes(file: tl::enums::upload::File) -> Result<Vec<u8>, InvocationError> {
+    match file {
+        tl::enums::upload::File::File(f) => Ok(f.bytes),
+        tl::enums::upload::File::CdnRedirect(_) => Err(InvocationError::Io(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "CDN redirect is not supported when cdn_supported = false",
+        ))),
+    }
+}
+
 /// Iterator returned by [`Client::iter_download`].
 pub struct DownloadIter {
     client: Client,
@@ -95,8 +105,6 @@ impl DownloadIter {
             DownloadIterVariant::Empty => return Ok(None),
         };
 
-        use tl::enums::upload::File;
-
         // TODO handle maybe FILEREF_UPGRADE_NEEDED
         let mut dc = self
             .dc_id
@@ -104,26 +112,26 @@ impl DownloadIter {
 
         loop {
             break match self.client.invoke_in_dc(dc, &request).await {
-                Ok(File::File(f)) => {
-                    let reached_known_size = self
-                        .size
-                        .is_some_and(|size| request.offset as usize + f.bytes.len() >= size);
+                Ok(file) => match extract_file_bytes(file) {
+                    Ok(bytes) => {
+                        let reached_known_size = self
+                            .size
+                            .is_some_and(|size| request.offset as usize + bytes.len() >= size);
 
-                    if reached_known_size || f.bytes.len() < request.limit as usize {
-                        self.done = true;
-                        if f.bytes.is_empty() {
-                            break Ok(None);
+                        if reached_known_size || bytes.len() < request.limit as usize {
+                            self.done = true;
+                            if bytes.is_empty() {
+                                break Ok(None);
+                            }
                         }
+
+                        request.offset += request.limit as i64;
+                        self.variant = DownloadIterVariant::Request(request);
+
+                        Ok(Some(bytes))
                     }
-
-                    request.offset += request.limit as i64;
-                    self.variant = DownloadIterVariant::Request(request);
-
-                    Ok(Some(f.bytes))
-                }
-                Ok(File::CdnRedirect(_)) => {
-                    panic!("API returned File::CdnRedirect even though cdn_supported = false");
-                }
+                    Err(e) => Err(e),
+                },
                 Err(InvocationError::Rpc(err)) if &err.name == "AUTH_KEY_UNREGISTERED" => {
                     match self.client.copy_auth_to_dc(dc).await {
                         Ok(_) => continue,
@@ -297,13 +305,11 @@ impl Client {
                         limit: MAX_CHUNK_SIZE,
                     };
                     match client.invoke_in_dc(task_dc, request).await {
-                        Ok(tl::enums::upload::File::File(file)) => {
-                            tx.send((offset as u64, file.bytes)).unwrap();
-                        }
-                        Ok(tl::enums::upload::File::CdnRedirect(_)) => {
-                            panic!(
-                                "API returned File::CdnRedirect even though cdn_supported = false"
-                            );
+                        Ok(file) => {
+                            let bytes = extract_file_bytes(file)?;
+                            if tx.send((offset as u64, bytes)).is_err() {
+                                return Ok(());
+                            }
                         }
                         Err(InvocationError::Rpc(err)) if &err.name == "AUTH_KEY_UNREGISTERED" => {
                             match client.copy_auth_to_dc(task_dc).await {
@@ -570,5 +576,28 @@ impl<'a, S: AsyncRead + Unpin> PartStream<'a, S> {
         let res = Ok(Some((lock.current_part, bytes)));
         lock.current_part += 1;
         res
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cdn_redirect_returns_unsupported_error_instead_of_panicking() {
+        let redirect = tl::enums::upload::File::CdnRedirect(tl::types::upload::FileCdnRedirect {
+            dc_id: 203,
+            file_token: vec![1, 2, 3],
+            encryption_key: vec![0; 32],
+            encryption_iv: vec![0; 16],
+            file_hashes: vec![],
+        });
+        let err = extract_file_bytes(redirect).unwrap_err();
+        match err {
+            InvocationError::Io(io_err) => {
+                assert_eq!(io_err.kind(), io::ErrorKind::Unsupported);
+            }
+            other => panic!("expected Io(Unsupported), got {other:?}"),
+        }
     }
 }
