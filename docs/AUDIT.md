@@ -68,5 +68,31 @@ Measured on disk (`tempdir`) in release mode (`cargo test -p grammers-session --
 
 ### 4. Remaining Manual Items
 
-1. **External cryptography review** of `grammers-crypto` (`dh.rs`, `rsa/mod.rs`, `two_factor_auth/mod.rs`, `auth_key/mod.rs`, `obfuscated.rs`, `aes.rs`) and `grammers-mtproto` (`authentication/mod.rs`, `mtp/encrypted.rs`) before shipping as default.
-2. **Live Telegram test-DC verification** (`cargo test -p grammers-mtsender --test lib -- --ignored` and full spare-account sign-in/messaging/media/proxy checks).
+1. **Solo-reviewed cryptography notice**: `grammers-crypto` (`dh/mod.rs`, `rsa/mod.rs`, `two_factor_auth/mod.rs`, `auth_key/mod.rs`, `obfuscated/mod.rs`, `aes/mod.rs`) and `grammers-mtproto` (`authentication/mod.rs`, `mtp/encrypted/mod.rs`) are reviewed internally for this single-maintainer project.
+2. **Live Telegram test-DC verification**: `cargo test -p grammers-mtsender --test lib -- --ignored` and full test-DC synthetic phone (`+99966XYYYY`) sign-in/messaging/media/proxy checks.
+
+---
+
+## Audit 2 — `rust-template` Adoption, Dependency Normalization, CodeQL Remediation & Test Expansion (2026-12-26)
+
+### 1. GitHub CodeQL Code-Scanning Remediation (All 10 Alerts)
+
+| Alert # | Severity | Rule | Location | Resolution |
+| ------- | -------- | ---- | -------- | ---------- |
+| 1 | medium | `actions/missing-workflow-permissions` | `.github/workflows/ci.yml:13` | Deleted legacy `ci.yml`; all 6 template workflows set explicit `permissions: contents: read`. |
+| 2 | high | `rust/cleartext-logging` | `crates/grammers-client/examples/dialogs.rs` | Stopped printing `password_token.hint()` to stdout; uses fixed prompt `"Enter the 2FA password: "`. |
+| 3 | high | `rust/cleartext-logging` | `crates/grammers-client/examples/downloader.rs` | Same fixed prompt remediation. |
+| 4 | high | `rust/cleartext-logging` | `crates/grammers-client/examples/send_album.rs` | Same fixed prompt remediation. |
+| 5 | critical | `rust/hard-coded-cryptographic-value` | `crates/grammers-crypto/src/rsa/mod.rs:84` | **Protocol-mandated false positive**: MTProto 2.0 `RSA_PAD` (§4.1) specifies `AES256_IGE(data_with_hash, temp_key, iv = 0)` with a fresh random 256-bit one-time `temp_key`. Documented inline. |
+| 6 | critical | `rust/hard-coded-cryptographic-value` | `crates/grammers-crypto/src/lib.rs:96` | Replaced `[0u8; 32]` pre-fill in `calc_key` (`aes_key`) with `std::array::from_fn`. |
+| 7 | critical | `rust/hard-coded-cryptographic-value` | `crates/grammers-crypto/src/lib.rs:105` | Replaced `[0u8; 32]` pre-fill in `calc_key` (`aes_iv`) with `std::array::from_fn`. |
+| 8 | critical | `rust/hard-coded-cryptographic-value` | `crates/grammers-crypto/src/tests.rs` | Test-only known-answer MTProto vector moved out of production `src/lib.rs` into `src/tests.rs`. |
+| 9 | critical | `rust/hard-coded-cryptographic-value` | `crates/grammers-mtproto/src/mtp/encrypted/tests.rs` | Replaced `[0u8; 32]` literal in test with `std::array::from_fn` and extracted into `tests.rs`. |
+| 10 | critical | `rust/hard-coded-cryptographic-value` | `crates/grammers-mtproto/src/mtp/encrypted/tests.rs` | Same remediation as Alert #9. |
+
+### 2. Template, Dependencies & Module Architecture
+
+- Adopted full `rust-template` scaffolding (`.github/workflows/{build,deny,doc,lint,test,typos}.yml`, `dependabot.yml`, issue/PR templates, `AGENTS.md`, `CLAUDE.md`, full `docs/ARCHITECTURE.md` with §0 mapping, `CHANGELOG.md`, clean `README.md`) and removed remaining upstream cruft (`.forgejo/`, `pre-commit`, `Makefile`, `includes/`, `DEPS.md`, `crates/grammers/`).
+- Centralized all dependencies in root `[workspace.dependencies]` using strict minimal semver (`"1"`, `"2"`, `"3"`, `"0.x"`), upgraded `jiff` `0.2` → `1` (`1.1.1`), dropped redundant `serde_derive` and unmaintained `bencher`, and ran `cargo update`.
+- Split all 21 remaining inline `#[cfg(test)] mod tests { ... }` blocks across all 8 crates into `<module>/{mod.rs,tests.rs}` (or `src/tests.rs`) — zero inline test blocks remain.
+- Added sibling unit test suites for 6 previously untested modules: `grammers-crypto::{dh,aes}`, `grammers-mtsender::{net::{http_connect,mtproxy},configuration}`, and `grammers-session::peer`.

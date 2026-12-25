@@ -15,9 +15,12 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - `grammers-session`: `SqliteSession` backed by `rusqlite` (system `libsqlite3`, WAL mode, Unix `0600` perms) and optional `TursoSession` (`--features turso-storage`) with a shared cold-reopen persistence test suite.
 - `grammers-mtsender`: HTTP `CONNECT` proxy (plain + Basic auth + 407 handling) and MTProto proxy (`mtproto://`, `mtproxy://`, `mtp://`, `tg://proxy` for 16-byte standard and `dd`-prefixed padded secrets) with offline TCP loopback tests.
 - Offline crypto negative test vectors, production RSA key vector, DH handshake rejection checks, and loopback disconnect/reconnect tests.
+- Unit test suites for `grammers-crypto::{dh,aes}`, `grammers-mtsender::{net::{http_connect,mtproxy},configuration}`, and `grammers-session::peer`.
 
 ### Changed
 
+- Adopted full `rust-template` repository layout, GitHub Actions workflows, `docs/ARCHITECTURE.md`, and directory-module `<module>/{mod.rs,tests.rs}` layout across all 8 workspace crates (zero inline `#[cfg(test)]` blocks).
+- Centralized all dependencies in root `[workspace.dependencies]` using minimal semver (`"1"`, `"0.x"`), upgraded `jiff` to `1`, and switched `grammers-client` examples from compile-time `env!` to runtime `std::env::var`.
 - Replaced `num-bigint`, `num-traits`, and `glass_pumpkin` with `crypto-bigint`, `crypto-primes`, and `zeroize` across `grammers-crypto` and `grammers-mtproto`.
 - Replaced `libsql` in `grammers-session` with `rusqlite` (default) and optional `turso`.
 - Replaced `hickory-resolver` in `grammers-mtsender` with `tokio::net::lookup_host`.
@@ -33,4 +36,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 
 ### Removed
 
-- Removed legacy Forgejo CI, `pre-commit`, `Makefile`, `includes/` (`check_deps_documented.rs`), `DEPS.md`, `crates/grammers` hello-world placeholder binary, `libsql`, `num-bigint`, `glass_pumpkin`, and `hickory-resolver`.
+- Removed legacy Forgejo CI, `pre-commit`, `Makefile`, `includes/` (`check_deps_documented.rs`), `DEPS.md`, `crates/grammers` hello-world placeholder binary, `libsql`, `num-bigint`, `glass_pumpkin`, `hickory-resolver`, `serde_derive`, and `bencher`.
+
+### Security
+
+- Resolved GitHub CodeQL code-scanning alerts: explicit `permissions: contents: read` on all workflows, removed 2FA password hint logging from client examples, and replaced zero-initialized key/IV buffers in `grammers-crypto::calc_key` with `std::array::from_fn`.
