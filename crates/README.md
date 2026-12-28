@@ -27,6 +27,7 @@ flowchart TD
     grammers_mtsender --> grammers_mtproto
     grammers_mtsender --> grammers_session
     grammers_mtsender --> grammers_tl_types
+    grammers_session --> grammers_crypto
     grammers_session --> grammers_tl_types
     grammers_mtproto --> grammers_crypto
     grammers_mtproto --> grammers_tl_types
@@ -45,7 +46,7 @@ flowchart TD
 | `grammers-tl-types` | `grammers-tl-gen`, `grammers-tl-parser` |  |  |
 | `grammers-crypto` |  |  |  |
 | `grammers-mtproto` | `grammers-crypto`, `grammers-tl-types` |  |  |
-| `grammers-session` | `grammers-tl-types` |  | `rusqlite`, `turso` |
+| `grammers-session` | `grammers-crypto`, `grammers-tl-types` |  | `rusqlite`, `turso` |
 | `grammers-mtsender` | `grammers-mtproto`, `grammers-session`, `grammers-tl-types` |  | `tokio-socks` |
 | `grammers-client` | `grammers-crypto`, `grammers-mtsender`, `grammers-session`, `grammers-tl-types` |  |  |
 <!-- crates:end -->

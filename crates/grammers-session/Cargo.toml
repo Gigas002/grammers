@@ -13,9 +13,11 @@ categories = []
 default = ["sqlite-storage"]
 sqlite-storage = ["dep:rusqlite"]
 turso-storage = ["dep:turso", "dep:tokio"]
+encrypted-storage = ["dep:grammers-crypto", "grammers-crypto/aead"]
 serde = ["dep:serde", "dep:serde_with"]
 
 [dependencies]
+grammers-crypto = { workspace = true, optional = true }
 grammers-tl-types = { workspace = true, features = [
     "impl-debug",
     "impl-from-enum",

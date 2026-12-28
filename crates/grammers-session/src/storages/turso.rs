@@ -12,11 +12,17 @@ use std::net::AddrParseError;
 use std::path::Path;
 use std::sync::Mutex;
 
+#[cfg(feature = "encrypted-storage")]
+use grammers_crypto::aead::{AeadError, SecretKey};
 use tokio::sync::Mutex as AsyncMutex;
 use turso::{Builder, Connection, Database, Row, Value, params};
 
+#[cfg(feature = "encrypted-storage")]
 use super::sql_common::{
-    PeerSubtype, V1_TABLES, VERSION, decode_peer_info, encode_peer_subtype,
+    OpenAuthKeyError, open_auth_key, open_peer_hash, seal_auth_key, seal_peer_hash,
+};
+use super::sql_common::{
+    PeerSubtype, V1_TABLES, V2_MIGRATIONS, VERSION, decode_peer_info, encode_peer_subtype,
     restrict_file_permissions,
 };
 use crate::types::{ChannelState, DcOption, PeerId, PeerInfo, UpdateState, UpdatesState};
@@ -25,17 +31,34 @@ use crate::{BoxFuture, DEFAULT_DC, KNOWN_DC_OPTIONS, Session};
 struct TursoDb {
     _db: Database,
     conn: Connection,
+    #[cfg(feature = "encrypted-storage")]
+    is_memory: bool,
+    #[cfg(feature = "encrypted-storage")]
+    encryption_key: SecretKey,
 }
 
 struct Cache {
     pub home_dc: i32,
     pub dc_options: HashMap<i32, DcOption>,
+    #[cfg(feature = "encrypted-storage")]
+    pub encrypted: bool,
 }
 
 /// Experimental pure-Rust SQLite-compatible storage backed by `turso`.
 pub struct TursoSession {
     database: AsyncMutex<TursoDb>,
     cache: Mutex<Cache>,
+}
+
+impl fmt::Debug for TursoSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut s = f.debug_struct("TursoSession");
+        #[cfg(feature = "encrypted-storage")]
+        if let Ok(cache) = self.cache.lock() {
+            s.field("encrypted", &cache.encrypted);
+        }
+        s.finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug)]
@@ -46,6 +69,8 @@ pub enum TursoSessionError {
     InvalidPath,
     InvalidAuthKeyLength(usize),
     UnexpectedColumnType(&'static str),
+    #[cfg(feature = "encrypted-storage")]
+    Crypto(AeadError),
 }
 
 impl std::error::Error for TursoSessionError {}
@@ -63,6 +88,8 @@ impl fmt::Display for TursoSessionError {
             TursoSessionError::UnexpectedColumnType(expected) => {
                 write!(f, "unexpected column type: expected {expected}")
             }
+            #[cfg(feature = "encrypted-storage")]
+            TursoSessionError::Crypto(err) => write!(f, "session encryption error: {err}"),
         }
     }
 }
@@ -76,6 +103,23 @@ impl From<AddrParseError> for TursoSessionError {
 impl From<turso::Error> for TursoSessionError {
     fn from(x: turso::Error) -> Self {
         Self::Sql(x)
+    }
+}
+
+#[cfg(feature = "encrypted-storage")]
+impl From<AeadError> for TursoSessionError {
+    fn from(x: AeadError) -> Self {
+        Self::Crypto(x)
+    }
+}
+
+#[cfg(feature = "encrypted-storage")]
+impl From<OpenAuthKeyError> for TursoSessionError {
+    fn from(x: OpenAuthKeyError) -> Self {
+        match x {
+            OpenAuthKeyError::Crypto(err) => Self::Crypto(err),
+            OpenAuthKeyError::InvalidLength(len) => Self::InvalidAuthKeyLength(len),
+        }
     }
 }
 
@@ -139,7 +183,27 @@ impl TursoDb {
                     return Err(err);
                 }
             }
-            user_version += 1;
+            user_version = 1;
+        }
+        if user_version == 1 {
+            self.conn.execute("BEGIN IMMEDIATE", ()).await?;
+            let result: Result<(), TursoSessionError> = async {
+                for ddl in V2_MIGRATIONS {
+                    self.conn.execute(ddl, ()).await?;
+                }
+                Ok(())
+            }
+            .await;
+            match result {
+                Ok(()) => {
+                    self.conn.execute("COMMIT", ()).await?;
+                }
+                Err(err) => {
+                    let _ = self.conn.execute("ROLLBACK", ()).await;
+                    return Err(err);
+                }
+            }
+            user_version = 2;
         }
         if user_version == VERSION {
             self.conn
@@ -149,29 +213,159 @@ impl TursoDb {
         Ok(())
     }
 
-    async fn load_peer(&self, peer: PeerId) -> Result<Option<PeerInfo>, TursoSessionError> {
-        let mut rows = if let Some(peer_id) = peer.bot_api_dialog_id() {
-            self.conn
+    #[cfg(feature = "encrypted-storage")]
+    async fn checkpoint_if_file(&self) {
+        if !self.is_memory {
+            let _ = self
+                .conn
+                .execute("PRAGMA wal_checkpoint(TRUNCATE)", ())
+                .await;
+        }
+    }
+
+    #[cfg(feature = "encrypted-storage")]
+    async fn reencrypt_all(
+        &mut self,
+        old_key: &SecretKey,
+        new_key: &SecretKey,
+    ) -> Result<(), TursoSessionError> {
+        let mut dc_rows = Vec::new();
+        {
+            let mut rows = self
+                .conn
                 .query(
-                    "SELECT peer_id, hash, subtype FROM peer_info WHERE peer_id = ?1 LIMIT 1",
-                    params![peer_id],
+                    "SELECT dc_id, auth_key FROM dc_option WHERE auth_key IS NOT NULL",
+                    (),
                 )
-                .await?
-        } else {
-            self.conn
+                .await?;
+            while let Some(row) = rows.next().await? {
+                let dc_id = col_i64(&row, 0)? as i32;
+                if let Some(blob) = col_opt_blob(&row, 1)? {
+                    let (raw, _) = open_auth_key(old_key, dc_id, &blob)?;
+                    let resealed = seal_auth_key(new_key, dc_id, &raw)?;
+                    dc_rows.push((dc_id, resealed));
+                }
+            }
+        }
+
+        let mut peer_rows = Vec::new();
+        {
+            let mut rows = self
+                .conn
                 .query(
-                    "SELECT peer_id, hash, subtype FROM peer_info WHERE subtype & ?1 LIMIT 1",
-                    params![PeerSubtype::UserSelf as i64],
+                    "SELECT peer_id, hash, sealed_hash FROM peer_info \
+                     WHERE hash IS NOT NULL OR sealed_hash IS NOT NULL",
+                    (),
                 )
-                .await?
-        };
-        match rows.next().await? {
-            None => Ok(None),
-            Some(row) => {
+                .await?;
+            while let Some(row) = rows.next().await? {
                 let peer_id = col_i64(&row, 0)?;
-                let hash = col_opt_i64(&row, 1)?;
-                let subtype = col_opt_i64(&row, 2)?;
-                Ok(Some(decode_peer_info(peer, peer_id, hash, subtype)))
+                let plain_hash = col_opt_i64(&row, 1)?;
+                let sealed_hash = col_opt_blob(&row, 2)?;
+                let hash = open_peer_hash(old_key, peer_id, plain_hash, sealed_hash.as_deref())?;
+                let (new_plain, new_sealed) = seal_peer_hash(new_key, peer_id, hash)?;
+                peer_rows.push((peer_id, new_plain, new_sealed));
+            }
+        }
+
+        self.conn.execute("BEGIN IMMEDIATE", ()).await?;
+        let result: Result<(), TursoSessionError> = async {
+            for (dc_id, blob) in dc_rows {
+                self.conn
+                    .execute(
+                        "UPDATE dc_option SET auth_key = ?1 WHERE dc_id = ?2",
+                        params![Value::Blob(blob), i64::from(dc_id)],
+                    )
+                    .await?;
+            }
+            for (peer_id, plain_hash, sealed_hash) in peer_rows {
+                let plain_val = plain_hash.map_or(Value::Null, Value::Integer);
+                let sealed_val = sealed_hash.map_or(Value::Null, Value::Blob);
+                self.conn
+                    .execute(
+                        "UPDATE peer_info SET hash = ?1, sealed_hash = ?2 WHERE peer_id = ?3",
+                        params![plain_val, sealed_val, peer_id],
+                    )
+                    .await?;
+            }
+            Ok(())
+        }
+        .await;
+        match result {
+            Ok(()) => {
+                self.conn.execute("COMMIT", ()).await?;
+                self.encryption_key = new_key.clone();
+                self.checkpoint_if_file().await;
+                Ok(())
+            }
+            Err(err) => {
+                let _ = self.conn.execute("ROLLBACK", ()).await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn load_peer(&self, peer: PeerId) -> Result<Option<PeerInfo>, TursoSessionError> {
+        #[cfg(feature = "encrypted-storage")]
+        {
+            let mut rows = if let Some(peer_id) = peer.bot_api_dialog_id() {
+                self.conn
+                    .query(
+                        "SELECT peer_id, hash, sealed_hash, subtype FROM peer_info WHERE peer_id = ?1 LIMIT 1",
+                        params![peer_id],
+                    )
+                    .await?
+            } else {
+                self.conn
+                    .query(
+                        "SELECT peer_id, hash, sealed_hash, subtype FROM peer_info WHERE subtype & ?1 LIMIT 1",
+                        params![PeerSubtype::UserSelf as i64],
+                    )
+                    .await?
+            };
+            match rows.next().await? {
+                None => Ok(None),
+                Some(row) => {
+                    let peer_id = col_i64(&row, 0)?;
+                    let plain_hash = col_opt_i64(&row, 1)?;
+                    let sealed_hash = col_opt_blob(&row, 2)?;
+                    let subtype = col_opt_i64(&row, 3)?;
+                    let hash = open_peer_hash(
+                        &self.encryption_key,
+                        peer_id,
+                        plain_hash,
+                        sealed_hash.as_deref(),
+                    )?;
+                    Ok(Some(decode_peer_info(peer, peer_id, hash, subtype)))
+                }
+            }
+        }
+
+        #[cfg(not(feature = "encrypted-storage"))]
+        {
+            let mut rows = if let Some(peer_id) = peer.bot_api_dialog_id() {
+                self.conn
+                    .query(
+                        "SELECT peer_id, hash, subtype FROM peer_info WHERE peer_id = ?1 LIMIT 1",
+                        params![peer_id],
+                    )
+                    .await?
+            } else {
+                self.conn
+                    .query(
+                        "SELECT peer_id, hash, subtype FROM peer_info WHERE subtype & ?1 LIMIT 1",
+                        params![PeerSubtype::UserSelf as i64],
+                    )
+                    .await?
+            };
+            match rows.next().await? {
+                None => Ok(None),
+                Some(row) => {
+                    let peer_id = col_i64(&row, 0)?;
+                    let hash = col_opt_i64(&row, 1)?;
+                    let subtype = col_opt_i64(&row, 2)?;
+                    Ok(Some(decode_peer_info(peer, peer_id, hash, subtype)))
+                }
             }
         }
     }
@@ -181,12 +375,73 @@ impl TursoSession {
     /// Open a connection to the Turso database at `path` (or `":memory:"`),
     /// creating one if it doesn't exist.
     pub async fn open<P: AsRef<Path>>(path: P) -> Result<Self, TursoSessionError> {
-        let path = path.as_ref();
+        #[cfg(feature = "encrypted-storage")]
+        {
+            Self::open_encrypted(path, SecretKey::empty()).await
+        }
+        #[cfg(not(feature = "encrypted-storage"))]
+        {
+            Self::open_internal(path.as_ref()).await
+        }
+    }
+
+    /// Open a connection to the Turso database at `path` using `ChaCha20-Poly1305`
+    /// AEAD encryption for stored auth keys and peer access hashes.
+    ///
+    /// If `key` is non-empty and the database contains legacy unencrypted rows,
+    /// they are migrated to encrypted form in-place on open.
+    #[cfg(feature = "encrypted-storage")]
+    pub async fn open_encrypted<P: AsRef<Path>>(
+        path: P,
+        key: impl Into<SecretKey>,
+    ) -> Result<Self, TursoSessionError> {
+        Self::open_internal(path.as_ref(), key.into()).await
+    }
+
+    /// Rotates the encryption key for all stored auth keys and peer hashes in-place.
+    #[cfg(feature = "encrypted-storage")]
+    pub async fn rotate_encryption_key(
+        &self,
+        new_key: impl Into<SecretKey>,
+    ) -> Result<(), TursoSessionError> {
+        let new_key = new_key.into();
+        let mut db = self.database.lock().await;
+        let old_key = db.encryption_key.clone();
+        db.reencrypt_all(&old_key, &new_key).await?;
+        self.cache
+            .lock()
+            .map_err(|_| TursoSessionError::Poisoned)?
+            .encrypted = !new_key.is_empty();
+        Ok(())
+    }
+
+    /// Returns `true` when this session encrypts persisted secrets with a non-empty key.
+    #[cfg(feature = "encrypted-storage")]
+    pub fn is_encrypted(&self) -> Result<bool, TursoSessionError> {
+        Ok(self
+            .cache
+            .lock()
+            .map_err(|_| TursoSessionError::Poisoned)?
+            .encrypted)
+    }
+
+    async fn open_internal(
+        path: &Path,
+        #[cfg(feature = "encrypted-storage")] encryption_key: SecretKey,
+    ) -> Result<Self, TursoSessionError> {
         let path_str = path.to_str().ok_or(TursoSessionError::InvalidPath)?;
         let db = Builder::new_local(path_str).build().await?;
         let conn = db.connect()?;
         restrict_file_permissions(path);
 
+        #[cfg(feature = "encrypted-storage")]
+        let mut turso_db = TursoDb {
+            _db: db,
+            conn,
+            is_memory: path == Path::new(":memory:"),
+            encryption_key: encryption_key.clone(),
+        };
+        #[cfg(not(feature = "encrypted-storage"))]
         let turso_db = TursoDb { _db: db, conn };
         turso_db.init().await?;
 
@@ -201,6 +456,9 @@ impl TursoSession {
             }
         };
 
+        #[cfg(feature = "encrypted-storage")]
+        let mut needs_encryption_migration = false;
+
         let mut dc_options = HashMap::new();
         {
             let mut rows = turso_db
@@ -211,6 +469,19 @@ impl TursoSession {
                 let id = col_i64(&row, 0)? as i32;
                 let ipv4 = col_text(&row, 1)?;
                 let ipv6 = col_text(&row, 2)?;
+                #[cfg(feature = "encrypted-storage")]
+                let auth_key = match col_opt_blob(&row, 3)? {
+                    None => None,
+                    Some(bytes) => {
+                        let (bytes, was_legacy_plain) =
+                            open_auth_key(&turso_db.encryption_key, id, &bytes)?;
+                        if was_legacy_plain && !turso_db.encryption_key.is_empty() {
+                            needs_encryption_migration = true;
+                        }
+                        Some(bytes)
+                    }
+                };
+                #[cfg(not(feature = "encrypted-storage"))]
                 let auth_key =
                     match col_opt_blob(&row, 3)? {
                         None => None,
@@ -230,11 +501,29 @@ impl TursoSession {
             }
         }
 
+        #[cfg(feature = "encrypted-storage")]
+        if !turso_db.encryption_key.is_empty() {
+            let mut rows = turso_db
+                .conn
+                .query("SELECT 1 FROM peer_info WHERE hash IS NOT NULL LIMIT 1", ())
+                .await?;
+            if rows.next().await?.is_some() {
+                needs_encryption_migration = true;
+            }
+            drop(rows);
+            if needs_encryption_migration {
+                let target_key = turso_db.encryption_key.clone();
+                turso_db.reencrypt_all(&target_key, &target_key).await?;
+            }
+        }
+
         Ok(TursoSession {
             database: AsyncMutex::new(turso_db),
             cache: Mutex::new(Cache {
                 home_dc,
                 dc_options,
+                #[cfg(feature = "encrypted-storage")]
+                encrypted: !encryption_key.is_empty(),
             }),
         })
     }
@@ -316,6 +605,12 @@ impl Session for TursoSession {
         Box::pin(async move {
             ok?;
             let db = self.database.lock().await;
+            #[cfg(feature = "encrypted-storage")]
+            let auth_val = match dc_option.auth_key {
+                Some(k) => Value::Blob(seal_auth_key(&db.encryption_key, dc_option.id, &k)?),
+                None => Value::Null,
+            };
+            #[cfg(not(feature = "encrypted-storage"))]
             let auth_val = match dc_option.auth_key {
                 Some(k) => Value::Blob(k.to_vec()),
                 None => Value::Null,
@@ -352,16 +647,32 @@ impl Session for TursoSession {
                 peer
             };
             let peer_id = peer.id().bot_api_dialog_id_unchecked();
-            let hash = peer
-                .auth()
-                .map_or(Value::Null, |a| Value::Integer(a.hash()));
             let subtype = encode_peer_subtype(&peer).map_or(Value::Null, Value::Integer);
-            db.conn
-                .execute(
-                    "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
-                    params![peer_id, hash, subtype],
-                )
-                .await?;
+            #[cfg(feature = "encrypted-storage")]
+            {
+                let (plain_hash, sealed_hash) =
+                    seal_peer_hash(&db.encryption_key, peer_id, peer.auth().map(|a| a.hash()))?;
+                let plain_val = plain_hash.map_or(Value::Null, Value::Integer);
+                let sealed_val = sealed_hash.map_or(Value::Null, Value::Blob);
+                db.conn
+                    .execute(
+                        "INSERT OR REPLACE INTO peer_info (peer_id, hash, sealed_hash, subtype) VALUES (?1, ?2, ?3, ?4)",
+                        params![peer_id, plain_val, sealed_val, subtype],
+                    )
+                    .await?;
+            }
+            #[cfg(not(feature = "encrypted-storage"))]
+            {
+                let hash = peer
+                    .auth()
+                    .map_or(Value::Null, |a| Value::Integer(a.hash()));
+                db.conn
+                    .execute(
+                        "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
+                        params![peer_id, hash, subtype],
+                    )
+                    .await?;
+            }
             Ok(())
         })
     }
@@ -384,14 +695,33 @@ impl Session for TursoSession {
             let result: Result<(), TursoSessionError> = async {
                 for peer in extended_peers {
                     let peer_id = peer.id().bot_api_dialog_id_unchecked();
-                    let hash = peer.auth().map_or(Value::Null, |a| Value::Integer(a.hash()));
                     let subtype = encode_peer_subtype(&peer).map_or(Value::Null, Value::Integer);
-                    db.conn
-                        .execute(
-                            "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
-                            params![peer_id, hash, subtype],
-                        )
-                        .await?;
+                    #[cfg(feature = "encrypted-storage")]
+                    {
+                        let (plain_hash, sealed_hash) = seal_peer_hash(
+                            &db.encryption_key,
+                            peer_id,
+                            peer.auth().map(|a| a.hash()),
+                        )?;
+                        let plain_val = plain_hash.map_or(Value::Null, Value::Integer);
+                        let sealed_val = sealed_hash.map_or(Value::Null, Value::Blob);
+                        db.conn
+                            .execute(
+                                "INSERT OR REPLACE INTO peer_info (peer_id, hash, sealed_hash, subtype) VALUES (?1, ?2, ?3, ?4)",
+                                params![peer_id, plain_val, sealed_val, subtype],
+                            )
+                            .await?;
+                    }
+                    #[cfg(not(feature = "encrypted-storage"))]
+                    {
+                        let hash = peer.auth().map_or(Value::Null, |a| Value::Integer(a.hash()));
+                        db.conn
+                            .execute(
+                                "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
+                                params![peer_id, hash, subtype],
+                            )
+                            .await?;
+                    }
                 }
                 Ok(())
             }

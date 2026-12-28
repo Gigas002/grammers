@@ -11,6 +11,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "aead")]
+pub mod aead;
 pub mod aes;
 mod auth_key;
 pub mod dh;

@@ -9,8 +9,14 @@ description = "MTProto 2.0 cryptographic primitives (AES-IGE, obfuscated CTR, DH
 keywords = ["telegram", "mtproto", "cryptography"]
 categories = ["cryptography"]
 
+[features]
+default = []
+# Opt-in ChaCha20-Poly1305 AEAD envelope encryption for local storage.
+aead = ["dep:chacha20poly1305"]
+
 [dependencies]
 aes.workspace = true
+chacha20poly1305 = { workspace = true, optional = true }
 crypto-bigint.workspace = true
 crypto-primes.workspace = true
 ctr.workspace = true

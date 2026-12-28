@@ -24,6 +24,8 @@ mod turso;
 mod tests;
 
 pub use erased::{ErasedSession, erase};
+#[cfg(feature = "encrypted-storage")]
+pub use grammers_crypto::aead::{AeadError, SecretKey};
 pub use memory::{MemorySession, MemorySessionError};
 #[cfg(feature = "sqlite-storage")]
 pub use sqlite::{SqliteSession, SqliteSessionError};
