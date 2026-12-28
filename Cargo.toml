@@ -20,6 +20,7 @@ grammers-tl-types = { path = "crates/grammers-tl-types", version = "0.12.0", def
 aes = "0.9"
 base64 = "0.23"
 bytes = "1"
+chacha20poly1305 = "0.11"
 crc32fast = "1"
 crypto-bigint = { version = "0.7", default-features = false, features = ["zeroize"] }
 crypto-primes = { version = "0.7", default-features = false }
