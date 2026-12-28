@@ -12,20 +12,33 @@ use std::net::AddrParseError;
 use std::path::Path;
 use std::sync::Mutex;
 
+#[cfg(feature = "encrypted-storage")]
+use grammers_crypto::aead::{AeadError, SecretKey};
 use rusqlite::{Connection, OptionalExtension, params};
 
+#[cfg(feature = "encrypted-storage")]
 use super::sql_common::{
-    PeerSubtype, V1_TABLES, VERSION, decode_peer_info, encode_peer_subtype,
+    OpenedAuthKey, open_auth_key, open_peer_hash, seal_auth_key, seal_peer_hash,
+};
+use super::sql_common::{
+    PeerSubtype, V1_TABLES, V2_MIGRATIONS, VERSION, decode_peer_info, encode_peer_subtype,
     restrict_file_permissions,
 };
 use crate::types::{ChannelState, DcOption, PeerId, PeerInfo, UpdateState, UpdatesState};
 use crate::{BoxFuture, DEFAULT_DC, KNOWN_DC_OPTIONS, Session};
 
-struct Database(Connection);
+struct Database {
+    conn: Connection,
+    is_memory: bool,
+    #[cfg(feature = "encrypted-storage")]
+    encryption_key: SecretKey,
+}
 
 struct Cache {
     pub home_dc: i32,
     pub dc_options: HashMap<i32, DcOption>,
+    #[cfg(feature = "encrypted-storage")]
+    pub encrypted: bool,
 }
 
 /// SQLite-based storage backed by system `libsqlite3` (`rusqlite`). This is the recommended option.
@@ -34,12 +47,25 @@ pub struct SqliteSession {
     cache: Mutex<Cache>,
 }
 
+impl fmt::Debug for SqliteSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut s = f.debug_struct("SqliteSession");
+        #[cfg(feature = "encrypted-storage")]
+        if let Ok(cache) = self.cache.lock() {
+            s.field("encrypted", &cache.encrypted);
+        }
+        s.finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug)]
 pub enum SqliteSessionError {
     Poisoned,
     AddrParse(AddrParseError),
     Sql(rusqlite::Error),
     InvalidAuthKeyLength(usize),
+    #[cfg(feature = "encrypted-storage")]
+    Crypto(AeadError),
 }
 
 impl std::error::Error for SqliteSessionError {}
@@ -53,6 +79,8 @@ impl fmt::Display for SqliteSessionError {
             SqliteSessionError::InvalidAuthKeyLength(actual) => {
                 write!(f, "invalid auth_key length: expected 256, got {actual}")
             }
+            #[cfg(feature = "encrypted-storage")]
+            SqliteSessionError::Crypto(err) => write!(f, "session encryption error: {err}"),
         }
     }
 }
@@ -69,10 +97,17 @@ impl From<rusqlite::Error> for SqliteSessionError {
     }
 }
 
+#[cfg(feature = "encrypted-storage")]
+impl From<AeadError> for SqliteSessionError {
+    fn from(x: AeadError) -> Self {
+        Self::Crypto(x)
+    }
+}
+
 impl Database {
-    fn init(&mut self, is_memory: bool) -> Result<(), SqliteSessionError> {
-        if !is_memory {
-            self.0.execute_batch(
+    fn init(&mut self) -> Result<(), SqliteSessionError> {
+        if !self.is_memory {
+            self.conn.execute_batch(
                 "PRAGMA journal_mode = WAL;
                  PRAGMA synchronous = NORMAL;
                  PRAGMA busy_timeout = 5000;",
@@ -80,7 +115,7 @@ impl Database {
         }
 
         let mut user_version: i64 = self
-            .0
+            .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if user_version == VERSION {
             return Ok(());
@@ -88,18 +123,22 @@ impl Database {
 
         if user_version == 0 {
             self.migrate_v0_to_v1()?;
-            user_version += 1;
+            user_version = 1;
+        }
+        if user_version == 1 {
+            self.migrate_v1_to_v2()?;
+            user_version = 2;
         }
         if user_version == VERSION {
             // Can't bind PRAGMA parameters, but `VERSION` is a compile-time constant.
-            self.0
+            self.conn
                 .execute_batch(&format!("PRAGMA user_version = {VERSION};"))?;
         }
         Ok(())
     }
 
     fn migrate_v0_to_v1(&mut self) -> Result<(), SqliteSessionError> {
-        let tx = self.0.transaction()?;
+        let tx = self.conn.transaction()?;
         for ddl in V1_TABLES {
             tx.execute(ddl, [])?;
         }
@@ -107,32 +146,168 @@ impl Database {
         Ok(())
     }
 
-    fn load_peer(&self, peer: PeerId) -> Result<Option<PeerInfo>, SqliteSessionError> {
-        let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<PeerInfo> {
-            let peer_id: i64 = row.get(0)?;
-            let hash: Option<i64> = row.get(1)?;
-            let subtype: Option<i64> = row.get(2)?;
-            Ok(decode_peer_info(peer, peer_id, hash, subtype))
-        };
+    fn migrate_v1_to_v2(&mut self) -> Result<(), SqliteSessionError> {
+        let tx = self.conn.transaction()?;
+        for ddl in V2_MIGRATIONS {
+            tx.execute(ddl, [])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
 
-        let result = if let Some(peer_id) = peer.bot_api_dialog_id() {
-            self.0
-                .query_row(
-                    "SELECT peer_id, hash, subtype FROM peer_info WHERE peer_id = ?1 LIMIT 1",
-                    params![peer_id],
-                    map_row,
-                )
-                .optional()?
-        } else {
-            self.0
-                .query_row(
-                    "SELECT peer_id, hash, subtype FROM peer_info WHERE subtype & ?1 LIMIT 1",
-                    params![PeerSubtype::UserSelf as i64],
-                    map_row,
-                )
-                .optional()?
-        };
-        Ok(result)
+    #[cfg(feature = "encrypted-storage")]
+    fn vacuum_if_file(&self) {
+        if !self.is_memory {
+            let _ = self
+                .conn
+                .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+        }
+    }
+
+    #[cfg(feature = "encrypted-storage")]
+    fn reencrypt_all(
+        &mut self,
+        old_key: &SecretKey,
+        new_key: &SecretKey,
+    ) -> Result<(), SqliteSessionError> {
+        let mut dc_rows = Vec::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT dc_id, auth_key FROM dc_option WHERE auth_key IS NOT NULL")?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, i32>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })?;
+            for row in rows {
+                let (dc_id, blob) = row?;
+                let raw = match open_auth_key(old_key, dc_id, &blob)? {
+                    OpenedAuthKey::Key { bytes, .. } => bytes,
+                    OpenedAuthKey::InvalidLength(len) => {
+                        return Err(SqliteSessionError::InvalidAuthKeyLength(len));
+                    }
+                };
+                let resealed = seal_auth_key(new_key, dc_id, &raw)?;
+                dc_rows.push((dc_id, resealed));
+            }
+        }
+
+        let mut peer_rows = Vec::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT peer_id, hash, sealed_hash FROM peer_info \
+                 WHERE hash IS NOT NULL OR sealed_hash IS NOT NULL",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<Vec<u8>>>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (peer_id, plain_hash, sealed_hash) = row?;
+                let hash = open_peer_hash(old_key, peer_id, plain_hash, sealed_hash.as_deref())?;
+                let (new_plain, new_sealed) = seal_peer_hash(new_key, peer_id, hash)?;
+                peer_rows.push((peer_id, new_plain, new_sealed));
+            }
+        }
+
+        let tx = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare("UPDATE dc_option SET auth_key = ?1 WHERE dc_id = ?2")?;
+            for (dc_id, blob) in dc_rows {
+                stmt.execute(params![blob, dc_id])?;
+            }
+        }
+        {
+            let mut stmt =
+                tx.prepare("UPDATE peer_info SET hash = ?1, sealed_hash = ?2 WHERE peer_id = ?3")?;
+            for (peer_id, plain_hash, sealed_hash) in peer_rows {
+                stmt.execute(params![plain_hash, sealed_hash, peer_id])?;
+            }
+        }
+        tx.commit()?;
+        self.encryption_key = new_key.clone();
+        self.vacuum_if_file();
+        Ok(())
+    }
+
+    fn load_peer(&self, peer: PeerId) -> Result<Option<PeerInfo>, SqliteSessionError> {
+        #[cfg(feature = "encrypted-storage")]
+        {
+            let raw = if let Some(peer_id) = peer.bot_api_dialog_id() {
+                self.conn
+                    .query_row(
+                        "SELECT peer_id, hash, sealed_hash, subtype FROM peer_info WHERE peer_id = ?1 LIMIT 1",
+                        params![peer_id],
+                        |row| {
+                            Ok((
+                                row.get::<_, i64>(0)?,
+                                row.get::<_, Option<i64>>(1)?,
+                                row.get::<_, Option<Vec<u8>>>(2)?,
+                                row.get::<_, Option<i64>>(3)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+            } else {
+                self.conn
+                    .query_row(
+                        "SELECT peer_id, hash, sealed_hash, subtype FROM peer_info WHERE subtype & ?1 LIMIT 1",
+                        params![PeerSubtype::UserSelf as i64],
+                        |row| {
+                            Ok((
+                                row.get::<_, i64>(0)?,
+                                row.get::<_, Option<i64>>(1)?,
+                                row.get::<_, Option<Vec<u8>>>(2)?,
+                                row.get::<_, Option<i64>>(3)?,
+                            ))
+                        },
+                    )
+                    .optional()?
+            };
+            match raw {
+                None => Ok(None),
+                Some((peer_id, plain_hash, sealed_hash, subtype)) => {
+                    let hash = open_peer_hash(
+                        &self.encryption_key,
+                        peer_id,
+                        plain_hash,
+                        sealed_hash.as_deref(),
+                    )?;
+                    Ok(Some(decode_peer_info(peer, peer_id, hash, subtype)))
+                }
+            }
+        }
+
+        #[cfg(not(feature = "encrypted-storage"))]
+        {
+            let map_row = |row: &rusqlite::Row<'_>| -> rusqlite::Result<PeerInfo> {
+                let peer_id: i64 = row.get(0)?;
+                let hash: Option<i64> = row.get(1)?;
+                let subtype: Option<i64> = row.get(2)?;
+                Ok(decode_peer_info(peer, peer_id, hash, subtype))
+            };
+
+            let result = if let Some(peer_id) = peer.bot_api_dialog_id() {
+                self.conn
+                    .query_row(
+                        "SELECT peer_id, hash, subtype FROM peer_info WHERE peer_id = ?1 LIMIT 1",
+                        params![peer_id],
+                        map_row,
+                    )
+                    .optional()?
+            } else {
+                self.conn
+                    .query_row(
+                        "SELECT peer_id, hash, subtype FROM peer_info WHERE subtype & ?1 LIMIT 1",
+                        params![PeerSubtype::UserSelf as i64],
+                        map_row,
+                    )
+                    .optional()?
+            };
+            Ok(result)
+        }
     }
 }
 
@@ -140,7 +315,64 @@ impl SqliteSession {
     /// Open a connection to the SQLite database at `path`,
     /// creating one if it doesn't exist.
     pub async fn open<P: AsRef<Path>>(path: P) -> Result<Self, SqliteSessionError> {
-        let path = path.as_ref();
+        #[cfg(feature = "encrypted-storage")]
+        {
+            Self::open_encrypted(path, SecretKey::empty()).await
+        }
+        #[cfg(not(feature = "encrypted-storage"))]
+        {
+            Self::open_internal(path.as_ref())
+        }
+    }
+
+    /// Open a connection to the SQLite database at `path` using `ChaCha20-Poly1305`
+    /// AEAD encryption for stored auth keys and peer access hashes.
+    ///
+    /// If `key` is non-empty and the database contains legacy unencrypted rows,
+    /// they are migrated to encrypted form in-place on open.
+    #[cfg(feature = "encrypted-storage")]
+    pub async fn open_encrypted<P: AsRef<Path>>(
+        path: P,
+        key: impl Into<SecretKey>,
+    ) -> Result<Self, SqliteSessionError> {
+        Self::open_internal(path.as_ref(), key.into())
+    }
+
+    /// Rotates the encryption key for all stored auth keys and peer hashes in-place,
+    /// vacuuming freed SQLite pages when backed by a file.
+    #[cfg(feature = "encrypted-storage")]
+    pub async fn rotate_encryption_key(
+        &self,
+        new_key: impl Into<SecretKey>,
+    ) -> Result<(), SqliteSessionError> {
+        let new_key = new_key.into();
+        let mut db = self
+            .database
+            .lock()
+            .map_err(|_| SqliteSessionError::Poisoned)?;
+        let old_key = db.encryption_key.clone();
+        db.reencrypt_all(&old_key, &new_key)?;
+        self.cache
+            .lock()
+            .map_err(|_| SqliteSessionError::Poisoned)?
+            .encrypted = !new_key.is_empty();
+        Ok(())
+    }
+
+    /// Returns `true` when this session encrypts persisted secrets with a non-empty key.
+    #[cfg(feature = "encrypted-storage")]
+    pub fn is_encrypted(&self) -> Result<bool, SqliteSessionError> {
+        Ok(self
+            .cache
+            .lock()
+            .map_err(|_| SqliteSessionError::Poisoned)?
+            .encrypted)
+    }
+
+    fn open_internal(
+        path: &Path,
+        #[cfg(feature = "encrypted-storage")] encryption_key: SecretKey,
+    ) -> Result<Self, SqliteSessionError> {
         let is_memory = path == Path::new(":memory:");
         let conn = if is_memory {
             Connection::open_in_memory()?
@@ -149,20 +381,30 @@ impl SqliteSession {
         };
         restrict_file_permissions(path);
 
-        let mut db = Database(conn);
-        db.init(is_memory)?;
+        let mut db = Database {
+            conn,
+            is_memory,
+            #[cfg(feature = "encrypted-storage")]
+            encryption_key: encryption_key.clone(),
+        };
+        db.init()?;
 
-        let home_dc =
-            db.0.query_row("SELECT dc_id FROM dc_home LIMIT 1", [], |row| {
+        let home_dc = db
+            .conn
+            .query_row("SELECT dc_id FROM dc_home LIMIT 1", [], |row| {
                 row.get::<_, i32>(0)
             })
             .optional()?
             .unwrap_or(DEFAULT_DC);
 
+        #[cfg(feature = "encrypted-storage")]
+        let mut needs_encryption_migration = false;
+
         let mut dc_options = HashMap::new();
         {
-            let mut stmt =
-                db.0.prepare("SELECT dc_id, ipv4, ipv6, auth_key FROM dc_option")?;
+            let mut stmt = db
+                .conn
+                .prepare("SELECT dc_id, ipv4, ipv6, auth_key FROM dc_option")?;
             let rows = stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, i32>(0)?,
@@ -173,6 +415,25 @@ impl SqliteSession {
             })?;
             for row in rows {
                 let (id, ipv4, ipv6, auth_key) = row?;
+                #[cfg(feature = "encrypted-storage")]
+                let auth_key = match auth_key {
+                    None => None,
+                    Some(bytes) => match open_auth_key(&db.encryption_key, id, &bytes)? {
+                        OpenedAuthKey::Key {
+                            bytes,
+                            was_legacy_plain,
+                        } => {
+                            if was_legacy_plain && !db.encryption_key.is_empty() {
+                                needs_encryption_migration = true;
+                            }
+                            Some(bytes)
+                        }
+                        OpenedAuthKey::InvalidLength(len) => {
+                            return Err(SqliteSessionError::InvalidAuthKeyLength(len));
+                        }
+                    },
+                };
+                #[cfg(not(feature = "encrypted-storage"))]
                 let auth_key =
                     match auth_key {
                         None => None,
@@ -192,11 +453,29 @@ impl SqliteSession {
             }
         }
 
+        #[cfg(feature = "encrypted-storage")]
+        if !db.encryption_key.is_empty() {
+            let has_plain_peer_hash: bool = db.conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM peer_info WHERE hash IS NOT NULL)",
+                [],
+                |row| row.get(0),
+            )?;
+            if has_plain_peer_hash {
+                needs_encryption_migration = true;
+            }
+            if needs_encryption_migration {
+                let target_key = db.encryption_key.clone();
+                db.reencrypt_all(&target_key, &target_key)?;
+            }
+        }
+
         Ok(SqliteSession {
             database: Mutex::new(db),
             cache: Mutex::new(Cache {
                 home_dc,
                 dc_options,
+                #[cfg(feature = "encrypted-storage")]
+                encrypted: !encryption_key.is_empty(),
             }),
         })
     }
@@ -227,7 +506,7 @@ impl Session for SqliteSession {
                 .database
                 .lock()
                 .map_err(|_| SqliteSessionError::Poisoned)?;
-            let tx = db.0.transaction()?;
+            let tx = db.conn.transaction()?;
             tx.execute("DELETE FROM dc_home", [])?;
             tx.execute("INSERT INTO dc_home (dc_id) VALUES (?1)", params![dc_id])?;
             tx.commit()?;
@@ -267,13 +546,20 @@ impl Session for SqliteSession {
                 .database
                 .lock()
                 .map_err(|_| SqliteSessionError::Poisoned)?;
-            db.0.execute(
+            #[cfg(feature = "encrypted-storage")]
+            let auth_blob = match dc_option.auth_key {
+                Some(k) => Some(seal_auth_key(&db.encryption_key, dc_option.id, &k)?),
+                None => None,
+            };
+            #[cfg(not(feature = "encrypted-storage"))]
+            let auth_blob = dc_option.auth_key.map(|k| k.to_vec());
+            db.conn.execute(
                 "INSERT OR REPLACE INTO dc_option (dc_id, ipv4, ipv6, auth_key) VALUES (?1, ?2, ?3, ?4)",
                 params![
                     dc_option.id,
                     dc_option.ipv4.to_string(),
                     dc_option.ipv6.to_string(),
-                    dc_option.auth_key.map(|k| k.to_vec()),
+                    auth_blob,
                 ],
             )?;
             Ok(())
@@ -305,10 +591,21 @@ impl Session for SqliteSession {
             let peer_id = peer.id().bot_api_dialog_id_unchecked();
             let hash = peer.auth().map(|a| a.hash());
             let subtype = encode_peer_subtype(&peer);
-            db.0.execute(
-                "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
-                params![peer_id, hash, subtype],
-            )?;
+            #[cfg(feature = "encrypted-storage")]
+            {
+                let (plain_hash, sealed_hash) = seal_peer_hash(&db.encryption_key, peer_id, hash)?;
+                db.conn.execute(
+                    "INSERT OR REPLACE INTO peer_info (peer_id, hash, sealed_hash, subtype) VALUES (?1, ?2, ?3, ?4)",
+                    params![peer_id, plain_hash, sealed_hash, subtype],
+                )?;
+            }
+            #[cfg(not(feature = "encrypted-storage"))]
+            {
+                db.conn.execute(
+                    "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
+                    params![peer_id, hash, subtype],
+                )?;
+            }
             Ok(())
         })
     }
@@ -330,16 +627,34 @@ impl Session for SqliteSession {
                 extended_peers.push(merged);
             }
 
-            let tx = db.0.transaction()?;
+            #[cfg(feature = "encrypted-storage")]
+            let key = db.encryption_key.clone();
+            let tx = db.conn.transaction()?;
             {
-                let mut stmt = tx.prepare(
-                    "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
-                )?;
-                for peer in extended_peers {
-                    let peer_id = peer.id().bot_api_dialog_id_unchecked();
-                    let hash = peer.auth().map(|a| a.hash());
-                    let subtype = encode_peer_subtype(&peer);
-                    stmt.execute(params![peer_id, hash, subtype])?;
+                #[cfg(feature = "encrypted-storage")]
+                {
+                    let mut stmt = tx.prepare(
+                        "INSERT OR REPLACE INTO peer_info (peer_id, hash, sealed_hash, subtype) VALUES (?1, ?2, ?3, ?4)",
+                    )?;
+                    for peer in extended_peers {
+                        let peer_id = peer.id().bot_api_dialog_id_unchecked();
+                        let hash = peer.auth().map(|a| a.hash());
+                        let (plain_hash, sealed_hash) = seal_peer_hash(&key, peer_id, hash)?;
+                        let subtype = encode_peer_subtype(&peer);
+                        stmt.execute(params![peer_id, plain_hash, sealed_hash, subtype])?;
+                    }
+                }
+                #[cfg(not(feature = "encrypted-storage"))]
+                {
+                    let mut stmt = tx.prepare(
+                        "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
+                    )?;
+                    for peer in extended_peers {
+                        let peer_id = peer.id().bot_api_dialog_id_unchecked();
+                        let hash = peer.auth().map(|a| a.hash());
+                        let subtype = encode_peer_subtype(&peer);
+                        stmt.execute(params![peer_id, hash, subtype])?;
+                    }
                 }
             }
             tx.commit()?;
@@ -353,8 +668,9 @@ impl Session for SqliteSession {
                 .database
                 .lock()
                 .map_err(|_| SqliteSessionError::Poisoned)?;
-            let mut state =
-                db.0.query_row(
+            let mut state = db
+                .conn
+                .query_row(
                     "SELECT pts, qts, date, seq FROM update_state LIMIT 1",
                     [],
                     |row| {
@@ -370,7 +686,7 @@ impl Session for SqliteSession {
                 .optional()?
                 .unwrap_or_default();
 
-            let mut stmt = db.0.prepare("SELECT peer_id, pts FROM channel_state")?;
+            let mut stmt = db.conn.prepare("SELECT peer_id, pts FROM channel_state")?;
             let rows = stmt.query_map([], |row| {
                 Ok(ChannelState {
                     id: row.get(0)?,
@@ -393,7 +709,7 @@ impl Session for SqliteSession {
                 .database
                 .lock()
                 .map_err(|_| SqliteSessionError::Poisoned)?;
-            let tx = db.0.transaction()?;
+            let tx = db.conn.transaction()?;
 
             match update {
                 UpdateState::All(updates_state) => {

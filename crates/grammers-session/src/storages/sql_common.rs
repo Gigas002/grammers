@@ -10,9 +10,12 @@
 
 use std::path::Path;
 
+#[cfg(feature = "encrypted-storage")]
+use grammers_crypto::aead::{AeadError, EnvelopeFormat, SecretKey};
+
 use crate::types::{ChannelKind, PeerAuth, PeerId, PeerInfo, PeerKind};
 
-pub(crate) const VERSION: i64 = 1;
+pub(crate) const VERSION: i64 = 2;
 
 pub(crate) const V1_TABLES: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS dc_home (
@@ -39,6 +42,8 @@ pub(crate) const V1_TABLES: &[&str] = &[
         pts INTEGER NOT NULL,
         PRIMARY KEY (peer_id))",
 ];
+
+pub(crate) const V2_MIGRATIONS: &[&str] = &["ALTER TABLE peer_info ADD COLUMN sealed_hash BLOB"];
 
 #[repr(u8)]
 pub(crate) enum PeerSubtype {
@@ -117,5 +122,112 @@ pub(crate) fn restrict_file_permissions(path: &Path) {
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+}
+
+#[cfg(feature = "encrypted-storage")]
+pub(crate) fn dc_auth_key_aad(dc_id: i32) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(23);
+    aad.extend_from_slice(b"dc_option:auth_key:");
+    aad.extend_from_slice(&dc_id.to_le_bytes());
+    aad
+}
+
+#[cfg(feature = "encrypted-storage")]
+pub(crate) fn peer_hash_aad(peer_id: i64) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(23);
+    aad.extend_from_slice(b"peer_info:hash:");
+    aad.extend_from_slice(&peer_id.to_le_bytes());
+    aad
+}
+
+#[cfg(feature = "encrypted-storage")]
+pub(crate) fn seal_auth_key(
+    key: &SecretKey,
+    dc_id: i32,
+    raw: &[u8; 256],
+) -> Result<Vec<u8>, AeadError> {
+    if key.is_empty() {
+        return Ok(raw.to_vec());
+    }
+    EnvelopeFormat::GRAMMERS_V1.seal(key.as_str(), &dc_auth_key_aad(dc_id), raw)
+}
+
+#[cfg(feature = "encrypted-storage")]
+pub(crate) enum OpenedAuthKey {
+    Key {
+        bytes: [u8; 256],
+        was_legacy_plain: bool,
+    },
+    InvalidLength(usize),
+}
+
+#[cfg(feature = "encrypted-storage")]
+pub(crate) fn open_auth_key(
+    key: &SecretKey,
+    dc_id: i32,
+    blob: &[u8],
+) -> Result<OpenedAuthKey, AeadError> {
+    if EnvelopeFormat::GRAMMERS_V1.is_encrypted(blob)
+        || EnvelopeFormat::GRAMMERS_V1.is_plaintext(blob)
+    {
+        let opened =
+            EnvelopeFormat::GRAMMERS_V1.open(key.as_str(), &dc_auth_key_aad(dc_id), blob)?;
+        let was_legacy_plain = !EnvelopeFormat::GRAMMERS_V1.is_encrypted(blob);
+        match <[u8; 256]>::try_from(opened.as_slice()) {
+            Ok(bytes) => Ok(OpenedAuthKey::Key {
+                bytes,
+                was_legacy_plain,
+            }),
+            Err(_) => Ok(OpenedAuthKey::InvalidLength(opened.len())),
+        }
+    } else {
+        match <[u8; 256]>::try_from(blob) {
+            Ok(bytes) => Ok(OpenedAuthKey::Key {
+                bytes,
+                was_legacy_plain: true,
+            }),
+            Err(_) => Ok(OpenedAuthKey::InvalidLength(blob.len())),
+        }
+    }
+}
+
+#[cfg(feature = "encrypted-storage")]
+pub(crate) fn seal_peer_hash(
+    key: &SecretKey,
+    peer_id: i64,
+    hash: Option<i64>,
+) -> Result<(Option<i64>, Option<Vec<u8>>), AeadError> {
+    let Some(hash) = hash else {
+        return Ok((None, None));
+    };
+    if key.is_empty() {
+        return Ok((Some(hash), None));
+    }
+    let sealed = EnvelopeFormat::GRAMMERS_V1.seal(
+        key.as_str(),
+        &peer_hash_aad(peer_id),
+        &hash.to_le_bytes(),
+    )?;
+    Ok((None, Some(sealed)))
+}
+
+#[cfg(feature = "encrypted-storage")]
+pub(crate) fn open_peer_hash(
+    key: &SecretKey,
+    peer_id: i64,
+    plain_hash: Option<i64>,
+    sealed_hash: Option<&[u8]>,
+) -> Result<Option<i64>, AeadError> {
+    if let Some(blob) = sealed_hash {
+        let opened =
+            EnvelopeFormat::GRAMMERS_V1.open(key.as_str(), &peer_hash_aad(peer_id), blob)?;
+        let bytes: [u8; 8] = opened
+            .as_slice()
+            .try_into()
+            .map_err(|_| AeadError::InvalidFormat)?;
+        Ok(Some(i64::from_le_bytes(bytes)))
+    } else {
+        Ok(plain_hash)
     }
 }

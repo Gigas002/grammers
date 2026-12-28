@@ -348,6 +348,351 @@ fn dc_option_debug_redacts_auth_key() {
     assert!(!dbg.contains("171"), "raw auth_key byte leaked in {dbg}");
 }
 
+#[cfg(all(
+    feature = "encrypted-storage",
+    any(feature = "sqlite-storage", feature = "turso-storage")
+))]
+fn assert_no_raw_bytes_on_disk(db_path: &std::path::Path, needle: &[u8], label: &str) {
+    let mut checked = false;
+    for suffix in ["", "-wal", "-shm"] {
+        let candidate = PathBuf::from(format!("{}{suffix}", db_path.display()));
+        if let Ok(bytes) = std::fs::read(&candidate) {
+            checked = true;
+            assert!(
+                !bytes.windows(needle.len()).any(|w| w == needle),
+                "plaintext {label} leaked in {}",
+                candidate.display()
+            );
+        }
+    }
+    assert!(checked, "expected database file at {}", db_path.display());
+}
+
+#[cfg(all(feature = "sqlite-storage", feature = "encrypted-storage"))]
+#[test]
+fn sqlite_encrypted_session_hides_secrets_rotates_and_migrates() {
+    use crate::storages::{AeadError, SqliteSessionError};
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let tmp = TempDbFile::new("sqlite-encrypted");
+            let auth_key = [0x5Au8; 256];
+            let access_hash = 0x1122_3344_5566_7788_i64;
+            let key_v1 = "sqlite-keychain-secret-v1";
+            let key_v2 = "sqlite-keychain-secret-v2";
+
+            // 1. Write encrypted auth_key and peer access_hash.
+            {
+                let session = SqliteSession::open_encrypted(&tmp.0, key_v1).await.unwrap();
+                assert!(session.is_encrypted().unwrap());
+                let dbg = format!("{session:?}");
+                assert!(!dbg.contains(key_v1), "key leaked in Debug: {dbg}");
+                assert!(dbg.contains("encrypted: true"), "{dbg}");
+
+                let dc = DcOption {
+                    id: 2,
+                    ipv4: SocketAddrV4::new(Ipv4Addr::new(149, 154, 167, 51), 443),
+                    ipv6: SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, 443, 0, 0),
+                    auth_key: Some(auth_key),
+                };
+                session.set_dc_option(&dc).await.unwrap();
+                session
+                    .cache_peer(PeerInfo::Channel {
+                        id: 77,
+                        auth: Some(PeerAuth::from_hash(access_hash)),
+                        kind: Some(ChannelKind::Megagroup),
+                    })
+                    .await
+                    .unwrap();
+            }
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&tmp.0).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "encrypted session db must stay 0600");
+            }
+            assert_no_raw_bytes_on_disk(&tmp.0, &auth_key, "auth_key");
+            assert_no_raw_bytes_on_disk(&tmp.0, &access_hash.to_le_bytes(), "peer access_hash");
+
+            // 2. Reject wrong key and empty key.
+            assert!(matches!(
+                SqliteSession::open_encrypted(&tmp.0, "wrong-key").await,
+                Err(SqliteSessionError::Crypto(AeadError::AeadFailed))
+            ));
+            assert!(matches!(
+                SqliteSession::open(&tmp.0).await,
+                Err(SqliteSessionError::Crypto(AeadError::MissingKey))
+            ));
+
+            // 3. Reopen with correct key, verify values, and rotate to key_v2.
+            {
+                let reopened = SqliteSession::open_encrypted(&tmp.0, key_v1).await.unwrap();
+                assert_eq!(
+                    reopened.dc_option(2).unwrap().unwrap().auth_key,
+                    Some(auth_key)
+                );
+                assert_eq!(
+                    reopened.peer(PeerId::channel_unchecked(77)).await.unwrap(),
+                    Some(PeerInfo::Channel {
+                        id: 77,
+                        auth: Some(PeerAuth::from_hash(access_hash)),
+                        kind: Some(ChannelKind::Megagroup),
+                    })
+                );
+                reopened.rotate_encryption_key(key_v2).await.unwrap();
+            }
+
+            assert_no_raw_bytes_on_disk(&tmp.0, &auth_key, "auth_key after rotation");
+            assert!(matches!(
+                SqliteSession::open_encrypted(&tmp.0, key_v1).await,
+                Err(SqliteSessionError::Crypto(AeadError::AeadFailed))
+            ));
+            let after_rotate = SqliteSession::open_encrypted(&tmp.0, key_v2).await.unwrap();
+            assert_eq!(
+                after_rotate.dc_option(2).unwrap().unwrap().auth_key,
+                Some(auth_key)
+            );
+            assert_eq!(
+                after_rotate
+                    .peer(PeerId::channel_unchecked(77))
+                    .await
+                    .unwrap(),
+                Some(PeerInfo::Channel {
+                    id: 77,
+                    auth: Some(PeerAuth::from_hash(access_hash)),
+                    kind: Some(ChannelKind::Megagroup),
+                })
+            );
+            drop(after_rotate);
+
+            // 4. Legacy plaintext session migrates in-place when opened encrypted.
+            let legacy = TempDbFile::new("sqlite-legacy-migrate");
+            {
+                let plain = SqliteSession::open(&legacy.0).await.unwrap();
+                assert!(!plain.is_encrypted().unwrap());
+                plain
+                    .set_dc_option(&DcOption {
+                        id: 2,
+                        ipv4: SocketAddrV4::new(Ipv4Addr::new(149, 154, 167, 51), 443),
+                        ipv6: SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, 443, 0, 0),
+                        auth_key: Some(auth_key),
+                    })
+                    .await
+                    .unwrap();
+                plain
+                    .cache_peer(PeerInfo::Channel {
+                        id: 99,
+                        auth: Some(PeerAuth::from_hash(access_hash)),
+                        kind: Some(ChannelKind::Broadcast),
+                    })
+                    .await
+                    .unwrap();
+            }
+            {
+                let migrated = SqliteSession::open_encrypted(&legacy.0, key_v1)
+                    .await
+                    .unwrap();
+                assert!(migrated.is_encrypted().unwrap());
+                assert_eq!(
+                    migrated.dc_option(2).unwrap().unwrap().auth_key,
+                    Some(auth_key)
+                );
+                assert_eq!(
+                    migrated.peer(PeerId::channel_unchecked(99)).await.unwrap(),
+                    Some(PeerInfo::Channel {
+                        id: 99,
+                        auth: Some(PeerAuth::from_hash(access_hash)),
+                        kind: Some(ChannelKind::Broadcast),
+                    })
+                );
+            }
+            assert_no_raw_bytes_on_disk(&legacy.0, &auth_key, "migrated auth_key");
+            assert_no_raw_bytes_on_disk(
+                &legacy.0,
+                &access_hash.to_le_bytes(),
+                "migrated peer access_hash",
+            );
+            assert!(matches!(
+                SqliteSession::open(&legacy.0).await,
+                Err(SqliteSessionError::Crypto(AeadError::MissingKey))
+            ));
+
+            // 5. Tampered ciphertext in dc_option.auth_key is rejected.
+            {
+                let conn = rusqlite::Connection::open(&tmp.0).unwrap();
+                let mut blob: Vec<u8> = conn
+                    .query_row("SELECT auth_key FROM dc_option WHERE dc_id = 2", [], |r| {
+                        r.get(0)
+                    })
+                    .unwrap();
+                let last = blob.len() - 1;
+                blob[last] ^= 0xFF;
+                conn.execute(
+                    "UPDATE dc_option SET auth_key = ?1 WHERE dc_id = 2",
+                    rusqlite::params![blob],
+                )
+                .unwrap();
+            }
+            assert!(matches!(
+                SqliteSession::open_encrypted(&tmp.0, key_v2).await,
+                Err(SqliteSessionError::Crypto(AeadError::AeadFailed))
+            ));
+        });
+}
+
+#[cfg(all(feature = "turso-storage", feature = "encrypted-storage"))]
+#[test]
+fn turso_encrypted_session_hides_secrets_rotates_and_migrates() {
+    use crate::storages::{AeadError, TursoSessionError};
+
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let tmp = TempDbFile::new("turso-encrypted");
+            let auth_key = [0x6Bu8; 256];
+            let access_hash = 0x2233_4455_6677_8899_i64;
+            let key_v1 = "turso-keychain-secret-v1";
+            let key_v2 = "turso-keychain-secret-v2";
+
+            // 1. Write encrypted auth_key and peer access_hash.
+            {
+                let session = TursoSession::open_encrypted(&tmp.0, key_v1).await.unwrap();
+                assert!(session.is_encrypted().unwrap());
+                let dbg = format!("{session:?}");
+                assert!(!dbg.contains(key_v1), "key leaked in Debug: {dbg}");
+                assert!(dbg.contains("encrypted: true"), "{dbg}");
+
+                let dc = DcOption {
+                    id: 2,
+                    ipv4: SocketAddrV4::new(Ipv4Addr::new(149, 154, 167, 51), 443),
+                    ipv6: SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, 443, 0, 0),
+                    auth_key: Some(auth_key),
+                };
+                session.set_dc_option(&dc).await.unwrap();
+                session
+                    .cache_peer(PeerInfo::Channel {
+                        id: 88,
+                        auth: Some(PeerAuth::from_hash(access_hash)),
+                        kind: Some(ChannelKind::Megagroup),
+                    })
+                    .await
+                    .unwrap();
+            }
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&tmp.0).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "encrypted session db must stay 0600");
+            }
+            assert_no_raw_bytes_on_disk(&tmp.0, &auth_key, "auth_key");
+            assert_no_raw_bytes_on_disk(&tmp.0, &access_hash.to_le_bytes(), "peer access_hash");
+
+            // 2. Reject wrong key and empty key.
+            assert!(matches!(
+                TursoSession::open_encrypted(&tmp.0, "wrong-key").await,
+                Err(TursoSessionError::Crypto(AeadError::AeadFailed))
+            ));
+            assert!(matches!(
+                TursoSession::open(&tmp.0).await,
+                Err(TursoSessionError::Crypto(AeadError::MissingKey))
+            ));
+
+            // 3. Reopen, verify, rotate to key_v2, and verify old key fails.
+            {
+                let reopened = TursoSession::open_encrypted(&tmp.0, key_v1).await.unwrap();
+                assert_eq!(
+                    reopened.dc_option(2).unwrap().unwrap().auth_key,
+                    Some(auth_key)
+                );
+                assert_eq!(
+                    reopened.peer(PeerId::channel_unchecked(88)).await.unwrap(),
+                    Some(PeerInfo::Channel {
+                        id: 88,
+                        auth: Some(PeerAuth::from_hash(access_hash)),
+                        kind: Some(ChannelKind::Megagroup),
+                    })
+                );
+                reopened.rotate_encryption_key(key_v2).await.unwrap();
+            }
+
+            assert_no_raw_bytes_on_disk(&tmp.0, &auth_key, "auth_key after rotation");
+            assert!(matches!(
+                TursoSession::open_encrypted(&tmp.0, key_v1).await,
+                Err(TursoSessionError::Crypto(AeadError::AeadFailed))
+            ));
+            let after_rotate = TursoSession::open_encrypted(&tmp.0, key_v2).await.unwrap();
+            assert_eq!(
+                after_rotate.dc_option(2).unwrap().unwrap().auth_key,
+                Some(auth_key)
+            );
+            assert_eq!(
+                after_rotate
+                    .peer(PeerId::channel_unchecked(88))
+                    .await
+                    .unwrap(),
+                Some(PeerInfo::Channel {
+                    id: 88,
+                    auth: Some(PeerAuth::from_hash(access_hash)),
+                    kind: Some(ChannelKind::Megagroup),
+                })
+            );
+            drop(after_rotate);
+
+            // 4. Legacy plaintext session migrates in-place when opened encrypted.
+            let legacy = TempDbFile::new("turso-legacy-migrate");
+            {
+                let plain = TursoSession::open(&legacy.0).await.unwrap();
+                assert!(!plain.is_encrypted().unwrap());
+                plain
+                    .set_dc_option(&DcOption {
+                        id: 2,
+                        ipv4: SocketAddrV4::new(Ipv4Addr::new(149, 154, 167, 51), 443),
+                        ipv6: SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, 443, 0, 0),
+                        auth_key: Some(auth_key),
+                    })
+                    .await
+                    .unwrap();
+                plain
+                    .cache_peer(PeerInfo::Channel {
+                        id: 101,
+                        auth: Some(PeerAuth::from_hash(access_hash)),
+                        kind: Some(ChannelKind::Broadcast),
+                    })
+                    .await
+                    .unwrap();
+            }
+            {
+                let migrated = TursoSession::open_encrypted(&legacy.0, key_v1)
+                    .await
+                    .unwrap();
+                assert!(migrated.is_encrypted().unwrap());
+                assert_eq!(
+                    migrated.dc_option(2).unwrap().unwrap().auth_key,
+                    Some(auth_key)
+                );
+                assert_eq!(
+                    migrated.peer(PeerId::channel_unchecked(101)).await.unwrap(),
+                    Some(PeerInfo::Channel {
+                        id: 101,
+                        auth: Some(PeerAuth::from_hash(access_hash)),
+                        kind: Some(ChannelKind::Broadcast),
+                    })
+                );
+            }
+            assert!(matches!(
+                TursoSession::open(&legacy.0).await,
+                Err(TursoSessionError::Crypto(AeadError::MissingKey))
+            ));
+        });
+}
+
 #[cfg(all(feature = "sqlite-storage", feature = "turso-storage"))]
 #[test]
 #[ignore = "performance benchmark; run with cargo test -p grammers-session --release --all-features -- --ignored --nocapture"]
