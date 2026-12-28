@@ -18,7 +18,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 #[cfg(feature = "encrypted-storage")]
 use super::sql_common::{
-    OpenedAuthKey, open_auth_key, open_peer_hash, seal_auth_key, seal_peer_hash,
+    OpenAuthKeyError, open_auth_key, open_peer_hash, seal_auth_key, seal_peer_hash,
 };
 use super::sql_common::{
     PeerSubtype, V1_TABLES, V2_MIGRATIONS, VERSION, decode_peer_info, encode_peer_subtype,
@@ -104,6 +104,16 @@ impl From<AeadError> for SqliteSessionError {
     }
 }
 
+#[cfg(feature = "encrypted-storage")]
+impl From<OpenAuthKeyError> for SqliteSessionError {
+    fn from(x: OpenAuthKeyError) -> Self {
+        match x {
+            OpenAuthKeyError::Crypto(err) => Self::Crypto(err),
+            OpenAuthKeyError::InvalidLength(len) => Self::InvalidAuthKeyLength(len),
+        }
+    }
+}
+
 impl Database {
     fn init(&mut self) -> Result<(), SqliteSessionError> {
         if !self.is_memory {
@@ -180,12 +190,7 @@ impl Database {
             })?;
             for row in rows {
                 let (dc_id, blob) = row?;
-                let raw = match open_auth_key(old_key, dc_id, &blob)? {
-                    OpenedAuthKey::Key { bytes, .. } => bytes,
-                    OpenedAuthKey::InvalidLength(len) => {
-                        return Err(SqliteSessionError::InvalidAuthKeyLength(len));
-                    }
-                };
+                let (raw, _) = open_auth_key(old_key, dc_id, &blob)?;
                 let resealed = seal_auth_key(new_key, dc_id, &raw)?;
                 dc_rows.push((dc_id, resealed));
             }
@@ -418,20 +423,14 @@ impl SqliteSession {
                 #[cfg(feature = "encrypted-storage")]
                 let auth_key = match auth_key {
                     None => None,
-                    Some(bytes) => match open_auth_key(&db.encryption_key, id, &bytes)? {
-                        OpenedAuthKey::Key {
-                            bytes,
-                            was_legacy_plain,
-                        } => {
-                            if was_legacy_plain && !db.encryption_key.is_empty() {
-                                needs_encryption_migration = true;
-                            }
-                            Some(bytes)
+                    Some(bytes) => {
+                        let (bytes, was_legacy_plain) =
+                            open_auth_key(&db.encryption_key, id, &bytes)?;
+                        if was_legacy_plain && !db.encryption_key.is_empty() {
+                            needs_encryption_migration = true;
                         }
-                        OpenedAuthKey::InvalidLength(len) => {
-                            return Err(SqliteSessionError::InvalidAuthKeyLength(len));
-                        }
-                    },
+                        Some(bytes)
+                    }
                 };
                 #[cfg(not(feature = "encrypted-storage"))]
                 let auth_key =

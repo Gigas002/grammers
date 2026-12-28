@@ -154,11 +154,8 @@ pub(crate) fn seal_auth_key(
 }
 
 #[cfg(feature = "encrypted-storage")]
-pub(crate) enum OpenedAuthKey {
-    Key {
-        bytes: [u8; 256],
-        was_legacy_plain: bool,
-    },
+pub(crate) enum OpenAuthKeyError {
+    Crypto(AeadError),
     InvalidLength(usize),
 }
 
@@ -167,28 +164,21 @@ pub(crate) fn open_auth_key(
     key: &SecretKey,
     dc_id: i32,
     blob: &[u8],
-) -> Result<OpenedAuthKey, AeadError> {
+) -> Result<([u8; 256], bool), OpenAuthKeyError> {
     if EnvelopeFormat::GRAMMERS_V1.is_encrypted(blob)
         || EnvelopeFormat::GRAMMERS_V1.is_plaintext(blob)
     {
-        let opened =
-            EnvelopeFormat::GRAMMERS_V1.open(key.as_str(), &dc_auth_key_aad(dc_id), blob)?;
+        let opened = EnvelopeFormat::GRAMMERS_V1
+            .open(key.as_str(), &dc_auth_key_aad(dc_id), blob)
+            .map_err(OpenAuthKeyError::Crypto)?;
         let was_legacy_plain = !EnvelopeFormat::GRAMMERS_V1.is_encrypted(blob);
-        match <[u8; 256]>::try_from(opened.as_slice()) {
-            Ok(bytes) => Ok(OpenedAuthKey::Key {
-                bytes,
-                was_legacy_plain,
-            }),
-            Err(_) => Ok(OpenedAuthKey::InvalidLength(opened.len())),
-        }
+        let bytes = <[u8; 256]>::try_from(opened.as_slice())
+            .map_err(|_| OpenAuthKeyError::InvalidLength(opened.len()))?;
+        Ok((bytes, was_legacy_plain))
     } else {
-        match <[u8; 256]>::try_from(blob) {
-            Ok(bytes) => Ok(OpenedAuthKey::Key {
-                bytes,
-                was_legacy_plain: true,
-            }),
-            Err(_) => Ok(OpenedAuthKey::InvalidLength(blob.len())),
-        }
+        let bytes =
+            <[u8; 256]>::try_from(blob).map_err(|_| OpenAuthKeyError::InvalidLength(blob.len()))?;
+        Ok((bytes, true))
     }
 }
 

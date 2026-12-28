@@ -19,7 +19,7 @@ use turso::{Builder, Connection, Database, Row, Value, params};
 
 #[cfg(feature = "encrypted-storage")]
 use super::sql_common::{
-    OpenedAuthKey, open_auth_key, open_peer_hash, seal_auth_key, seal_peer_hash,
+    OpenAuthKeyError, open_auth_key, open_peer_hash, seal_auth_key, seal_peer_hash,
 };
 use super::sql_common::{
     PeerSubtype, V1_TABLES, V2_MIGRATIONS, VERSION, decode_peer_info, encode_peer_subtype,
@@ -110,6 +110,16 @@ impl From<turso::Error> for TursoSessionError {
 impl From<AeadError> for TursoSessionError {
     fn from(x: AeadError) -> Self {
         Self::Crypto(x)
+    }
+}
+
+#[cfg(feature = "encrypted-storage")]
+impl From<OpenAuthKeyError> for TursoSessionError {
+    fn from(x: OpenAuthKeyError) -> Self {
+        match x {
+            OpenAuthKeyError::Crypto(err) => Self::Crypto(err),
+            OpenAuthKeyError::InvalidLength(len) => Self::InvalidAuthKeyLength(len),
+        }
     }
 }
 
@@ -231,12 +241,7 @@ impl TursoDb {
             while let Some(row) = rows.next().await? {
                 let dc_id = col_i64(&row, 0)? as i32;
                 if let Some(blob) = col_opt_blob(&row, 1)? {
-                    let raw = match open_auth_key(old_key, dc_id, &blob)? {
-                        OpenedAuthKey::Key { bytes, .. } => bytes,
-                        OpenedAuthKey::InvalidLength(len) => {
-                            return Err(TursoSessionError::InvalidAuthKeyLength(len));
-                        }
-                    };
+                    let (raw, _) = open_auth_key(old_key, dc_id, &blob)?;
                     let resealed = seal_auth_key(new_key, dc_id, &raw)?;
                     dc_rows.push((dc_id, resealed));
                 }
@@ -467,20 +472,14 @@ impl TursoSession {
                 #[cfg(feature = "encrypted-storage")]
                 let auth_key = match col_opt_blob(&row, 3)? {
                     None => None,
-                    Some(bytes) => match open_auth_key(&turso_db.encryption_key, id, &bytes)? {
-                        OpenedAuthKey::Key {
-                            bytes,
-                            was_legacy_plain,
-                        } => {
-                            if was_legacy_plain && !turso_db.encryption_key.is_empty() {
-                                needs_encryption_migration = true;
-                            }
-                            Some(bytes)
+                    Some(bytes) => {
+                        let (bytes, was_legacy_plain) =
+                            open_auth_key(&turso_db.encryption_key, id, &bytes)?;
+                        if was_legacy_plain && !turso_db.encryption_key.is_empty() {
+                            needs_encryption_migration = true;
                         }
-                        OpenedAuthKey::InvalidLength(len) => {
-                            return Err(TursoSessionError::InvalidAuthKeyLength(len));
-                        }
-                    },
+                        Some(bytes)
+                    }
                 };
                 #[cfg(not(feature = "encrypted-storage"))]
                 let auth_key =
