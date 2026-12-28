@@ -967,6 +967,7 @@ dependencies = [
 name = "grammers-session"
 version = "0.12.0"
 dependencies = [
+ "grammers-crypto",
  "grammers-tl-types",
  "rusqlite",
  "serde",
