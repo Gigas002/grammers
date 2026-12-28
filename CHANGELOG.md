@@ -16,6 +16,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - `grammers-mtsender`: HTTP `CONNECT` proxy (plain + Basic auth + 407 handling) and MTProto proxy (`mtproto://`, `mtproxy://`, `mtp://`, `tg://proxy` for 16-byte standard and `dd`-prefixed padded secrets) with offline TCP loopback tests.
 - Offline crypto negative test vectors, production RSA key vector, DH handshake rejection checks, and loopback disconnect/reconnect tests.
 - Unit test suites for `grammers-crypto::{dh,aes}`, `grammers-mtsender::{net::{http_connect,mtproxy},configuration}`, and `grammers-session::peer`.
+- `grammers-crypto::aead` (opt-in `aead` Cargo feature): `ChaCha20-Poly1305` sealed envelope encryption (`EnvelopeFormat`, `SecretKey` with redacted `Debug`, domain-separated SHA-256 KDF, random 96-bit nonces, `Zeroizing` key and plaintext buffers).
+- `grammers-session` (opt-in `encrypted-storage` Cargo feature): `open_encrypted`, `rotate_encryption_key`, and `is_encrypted` on both `SqliteSession` and `TursoSession` encrypting persisted MTProto auth keys and peer access hashes at rest with automatic in-place legacy migration and redacted `Debug`.
 
 ### Changed
 
