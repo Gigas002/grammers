@@ -25,7 +25,7 @@ with Telegram's servers.
 | Logging in and sessions | 30 | | 13 | 2 | 45 |
 | Password and email | 8 | 2 | 11 | | 21 |
 | Account and profile | 14 | | 39 | | 53 |
-| Contacts and users | 14 | | 18 | | 32 |
+| Contacts and users | 17 | | 15 | | 32 |
 | Lists of chats, folders and search | 11 | | 34 | | 45 |
 | Sending and editing messages | 19 | 1 | 12 | | 32 |
 | Reading messages | 22 | 2 | 42 | | 66 |
@@ -47,7 +47,7 @@ with Telegram's servers.
 | Network and proxies | 7 | | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **256** | **11** | **840** | **40** | **1147** |
+| **All** | **259** | **11** | **837** | **40** | **1147** |
 
 ## What has no function
 
@@ -132,7 +132,7 @@ TDLib also does this without being asked, or behind an option:
 | `searchContacts` | Missing → 4 | By name, without asking Telegram |
 | `getImportedContactCount`, `changeImportedContacts`, `clearImportedContacts`, `setCloseFriends`, `getCloseFriends` | Missing → 8 | |
 | `setUserPersonalProfilePhoto`, `setUserNote`, `suggestUserProfilePhoto`, `suggestUserBirthdate`, `searchUserByPhoneNumber`, `sharePhoneNumber` | Missing → 8 | |
-| `setMessageSenderBlockList`, `blockMessageSenderFromReplies`, `getBlockedMessageSenders` | Missing → 8 | |
+| `setMessageSenderBlockList`, `blockMessageSenderFromReplies`, `getBlockedMessageSenders` | Covered | `Client::block`, `Client::unblock`, `Client::iter_blocked`, `Client::block_from_replies` |
 | `getGroupsInCommon`, `canSendMessageToUser` | Missing → 7 | |
 | `getPersonalChatHistory` | Missing → 6 | Messages of the channel in a profile |
 

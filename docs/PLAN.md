@@ -180,7 +180,7 @@ stay there.
 
 - [x] 2a.1 Name, biography and username (→ 8.1), and the full information of users, groups and
   channels (→ 7.1), in feature `profile`; test: requests, and an answer of each kind.
-- [ ] 2a.2 Blocked people (→ 8.4), in feature `contacts`; test: lists of several pages.
+- [x] 2a.2 Blocked people (→ 8.4), in feature `contacts`; test: lists of several pages.
 - [ ] 2a.3 Archive, pinned and unread chats, also in folders (→ 6.5, 7.6), in feature `folders`;
   test: requests, and that folders keep the rest of their chats.
 - [ ] 2a.4 Drafts (→ 6.2), in feature `drafts`; test: a draft that is saved and read again is the

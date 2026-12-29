@@ -106,7 +106,7 @@
 //! - `account-settings`: Enables privacy rules, notification settings, reports, active sessions, web authorizations, and 2FA cloud password settings.
 //! - `folders`: Enables chat folders, shareable folder links (`chatlists.*`), and Saved Messages sub-dialogs.
 //! - `topics`: Enables forum topics CRUD and pagination.
-//! - `contacts`: Enables contacts listing, add/delete, and phone-book import.
+//! - `contacts`: Enables contacts listing, add/delete, phone-book import, and blocking people.
 //! - `scheduling`: Enables scheduled message listing, immediate send, and deletion.
 //! - `polls`: Enables polls, quizzes, voting, and Layer 238 collaborative to-do lists.
 //! - `bots-extended`: Enables `/start` deep links, bot command extraction, and callback button answers.

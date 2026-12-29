@@ -88,7 +88,10 @@ pub use chats::{ParticipantIter, ParticipantPermissions, ProfilePhotoIter};
 pub(crate) use client::ClientInner;
 pub use client::{Client, ClientConfiguration};
 #[cfg(feature = "contacts")]
-pub use contacts::{ContactEntry, ImportedContactsResult, NewContact};
+pub use contacts::{
+    BlockFromReplies, BlockList, BlockedIter, BlockedPeer, ContactEntry, ImportedContactsResult,
+    NewContact,
+};
 pub use dialogs::DialogIter;
 pub use files::DownloadIter;
 #[cfg(feature = "transfers")]
