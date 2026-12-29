@@ -533,6 +533,65 @@ async fn login_code_that_requires_a_payment_is_an_error() {
     assert_eq!(client.0.session.home_dc_id().unwrap(), OTHER_DC);
 }
 
+fn sent_code(r#type: tl::enums::auth::SentCodeType) -> tl::enums::auth::SentCode {
+    tl::types::auth::SentCode {
+        r#type,
+        phone_code_hash: "hash".to_owned(),
+        next_type: None,
+        timeout: None,
+    }
+    .into()
+}
+
+#[tokio::test]
+async fn codes_are_sent_back_as_they_were_received() {
+    let email = tl::types::auth::SentCodeTypeEmailCode {
+        apple_signin_allowed: false,
+        google_signin_allowed: false,
+        email_pattern: "a***@example.com".to_owned(),
+        length: 6,
+        reset_available_period: None,
+        reset_pending_date: None,
+    };
+    let app = tl::types::auth::SentCodeTypeApp { length: 5 };
+
+    for (r#type, phone_code, email_verification, error) in [
+        (app.into(), Some("123"), None, "PHONE_CODE_INVALID"),
+        (
+            tl::enums::auth::SentCodeType::from(email),
+            None,
+            Some("123"),
+            "CODE_INVALID",
+        ),
+    ] {
+        let client = test_server::client(move |_, request| {
+            if tl::functions::auth::SendCode::from_boxed_bytes(request).is_ok() {
+                return Ok(sent_code(r#type.clone()).to_bytes());
+            }
+            let request = tl::functions::auth::SignIn::from_boxed_bytes(request).unwrap();
+            assert_eq!(request.phone_number, "+123");
+            assert_eq!(request.phone_code_hash, "hash");
+            assert_eq!(request.phone_code.as_deref(), phone_code);
+            assert_eq!(
+                request.email_verification,
+                email_verification
+                    .map(|code: &str| tl::types::EmailVerificationCode {
+                        code: code.to_owned()
+                    })
+                    .map(Into::into)
+            );
+            Err((400, error))
+        })
+        .await;
+
+        let token = client.request_login_code("+123", "").await.unwrap();
+        assert!(matches!(
+            client.sign_in(&token, "123").await,
+            Err(SignInError::InvalidCode)
+        ));
+    }
+}
+
 #[tokio::test]
 async fn migration_without_datacenter_is_an_error() {
     let client = test_server::client(|_, _| Err((303, "USER_MIGRATE"))).await;

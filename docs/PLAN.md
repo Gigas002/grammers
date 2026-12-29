@@ -4,8 +4,8 @@
 
 An application written in Rust can do with grammers all that it could do with TDLib, or more,
 without a C++ library. It's done when [PARITY.md](PARITY.md) has nothing that is missing or only
-partly there. Of the 1,147 functions of TDLib, 233 are covered, 23 partly, 851 are missing, and 40
-don't apply here.
+partly there. When this was written, of the 1,147 functions of TDLib 233 were covered, 23 partly,
+851 were missing, and 40 didn't apply here.
 
 ## Decisions
 

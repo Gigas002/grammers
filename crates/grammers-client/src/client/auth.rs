@@ -54,9 +54,20 @@ impl fmt::Display for SignInError {
 impl std::error::Error for SignInError {}
 
 /// Login token needed to continue the login process after sending the code.
+#[derive(Clone, PartialEq)]
 pub struct LoginToken {
     pub(crate) phone: String,
-    pub(crate) phone_code_hash: String,
+    /// How the code was sent, its length, and how the next one can be requested.
+    ///
+    /// The code is sent by email if the type is `EmailCode`. With `SetUpEmailRequired` there is no
+    /// code yet, because an email address has to be added first.
+    pub raw: tl::types::auth::SentCode,
+}
+
+impl fmt::Debug for LoginToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoginToken").finish_non_exhaustive()
+    }
 }
 
 /// Password token needed to complete a 2FA login.
@@ -324,14 +335,15 @@ impl Client {
 
         Ok(LoginToken {
             phone: phone.to_string(),
-            phone_code_hash: sent_code.phone_code_hash,
+            raw: sent_code,
         })
     }
 
     /// Signs in to the user account.
     ///
     /// You must call [`Client::request_login_code`] before using this method in order to obtain
-    /// necessary login token, and also have asked the user for the login code.
+    /// necessary login token, and also have asked the user for the login code. The code may have been
+    /// sent by email: [`LoginToken::raw`] says where to look for it.
     ///
     /// It is recommended to save the session on successful login. Some session storages will do this
     /// automatically. If saving fails, it is recommended to [`Client::sign_out`]. If the session is never
@@ -372,12 +384,21 @@ impl Client {
     /// # }
     /// ```
     pub async fn sign_in(&self, token: &LoginToken, code: &str) -> Result<User, SignInError> {
+        let code = code.to_string();
+        // Codes sent by email are only valid as such.
+        let (phone_code, email_verification) = match &token.raw.r#type {
+            tl::enums::auth::SentCodeType::EmailCode(_) => {
+                (None, Some(tl::types::EmailVerificationCode { code }.into()))
+            }
+            _ => (Some(code), None),
+        };
+
         match self
             .invoke(&tl::functions::auth::SignIn {
                 phone_number: token.phone.clone(),
-                phone_code_hash: token.phone_code_hash.clone(),
-                phone_code: Some(code.to_string()),
-                email_verification: None,
+                phone_code_hash: token.raw.phone_code_hash.clone(),
+                phone_code,
+                email_verification,
             })
             .await
         {
@@ -394,7 +415,13 @@ impl Client {
                     Err(e) => Err(SignInError::Other(e)),
                 }
             }
-            Err(err) if err.is("PHONE_CODE_*") => Err(SignInError::InvalidCode),
+            Err(err)
+                if err.is("PHONE_CODE_*")
+                    || err.is("*CODE_INVALID")
+                    || err.is("EMAIL_VERIFY_EXPIRED") =>
+            {
+                Err(SignInError::InvalidCode)
+            }
             Err(error) => Err(SignInError::Other(error)),
         }
     }

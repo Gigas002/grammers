@@ -276,20 +276,20 @@ impl Client {
         let sent = self
             .invoke(&tl::functions::auth::ResendCode {
                 phone_number: token.phone.clone(),
-                phone_code_hash: token.phone_code_hash.clone(),
+                phone_code_hash: token.raw.phone_code_hash.clone(),
                 reason,
             })
             .await?;
 
-        let phone_code_hash = match sent {
-            tl::enums::auth::SentCode::Code(c) => c.phone_code_hash,
+        let raw = match sent {
+            tl::enums::auth::SentCode::Code(code) => code,
             tl::enums::auth::SentCode::Success(_)
-            | tl::enums::auth::SentCode::PaymentRequired(_) => token.phone_code_hash.clone(),
+            | tl::enums::auth::SentCode::PaymentRequired(_) => token.raw.clone(),
         };
 
         Ok(LoginToken {
             phone: token.phone.clone(),
-            phone_code_hash,
+            raw,
         })
     }
 

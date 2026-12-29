@@ -22,7 +22,7 @@ with Telegram's servers.
 
 | Area | Covered | Partly | Missing | Not applicable | All |
 | ---- | ------: | -----: | ------: | -------------: | --: |
-| Logging in and sessions | 29 | 1 | 13 | 2 | 45 |
+| Logging in and sessions | 30 | | 13 | 2 | 45 |
 | Password and email | 8 | 2 | 11 | | 21 |
 | Account and profile | 11 | | 42 | | 53 |
 | Contacts and users | 11 | | 21 | | 32 |
@@ -47,7 +47,7 @@ with Telegram's servers.
 | Network and proxies | 1 | 6 | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **233** | **23** | **851** | **40** | **1147** |
+| **All** | **234** | **22** | **851** | **40** | **1147** |
 
 ## What has no function
 
@@ -70,10 +70,9 @@ TDLib also does this without being asked, or behind an option:
 | `getAuthorizationState` | Covered | `Client::is_authorized`, and the results of `Client::sign_in` |
 | `setTdlibParameters` | Covered | `SenderPool::with_configuration`, `Client::with_configuration` |
 | `setAuthenticationPhoneNumber` | Covered | `Client::request_login_code` |
-| `checkAuthenticationCode` | Covered | `Client::sign_in` |
+| `checkAuthenticationCode`, `checkAuthenticationEmailCode` | Covered | `Client::sign_in` |
 | `resendAuthenticationCode` | Covered | `Client::resend_login_code` |
 | `setAuthenticationEmailAddress` | Covered | `Client::send_verify_email_code` |
-| `checkAuthenticationEmailCode` | Partly → 2 | `Client::verify_email_code` sets the address; accounts that get their codes by email can't sign in with them |
 | `requestQrCodeAuthentication` | Covered | `Client::export_login_token_auto_migrate` |
 | `confirmQrCodeAuthentication` | Covered | `Client::accept_login_token` |
 | `getAuthenticationPasskeyParameters`, `checkAuthenticationPasskey` | Covered | `Client::init_passkey_login`, `Client::finish_passkey_login` |
