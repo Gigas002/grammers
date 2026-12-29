@@ -12,6 +12,7 @@
 //! Keep in mind that **these fields are not part of the semantic versioning guarantees**.
 
 mod button;
+mod forward_options;
 mod input_message;
 mod input_rich_message;
 #[allow(clippy::module_inception)]
@@ -22,6 +23,7 @@ mod reply_to;
 mod send_options;
 
 pub use button::{Button, Key};
+pub use forward_options::ForwardOptions;
 pub use input_message::InputMessage;
 pub use input_rich_message::InputRichMessage;
 pub use message::Message;

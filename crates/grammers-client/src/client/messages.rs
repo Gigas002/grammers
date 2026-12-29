@@ -18,7 +18,7 @@ use tracing::{Level, enabled, warn};
 
 use super::{Client, IterBuffer, NOT_MODIFIED_REASON};
 use crate::media::{InputMedia, Media};
-use crate::message::{InputMessage, InputReactions, Message, SendOptions};
+use crate::message::{ForwardOptions, InputMessage, InputReactions, Message, SendOptions};
 use crate::utils::{generate_random_id, generate_random_ids};
 
 async fn map_random_ids_to_messages(
@@ -1038,29 +1038,63 @@ impl Client {
         message_ids: &[i32],
         source: S,
     ) -> Result<Vec<Option<Message>>, InvocationError> {
-        // TODO let user customize more options
+        let options = ForwardOptions::new();
+        self.forward_messages_with_options(destination, message_ids, source, options)
+            .await
+    }
+
+    /// Forwards messages like [`Client::forward_messages`], with options.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # async fn f(forum: grammers_session::types::PeerRef, source: grammers_session::types::PeerRef, client: grammers_client::Client) -> Result<(), Box<dyn std::error::Error>> {
+    /// use grammers_client::message::{ForwardOptions, SendOptions};
+    ///
+    /// let options = ForwardOptions::new()
+    ///     .hide_sender(true)
+    ///     .options(SendOptions::new().topic(5));
+    /// client.forward_messages_with_options(forum, &[123, 456], source, options).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn forward_messages_with_options<C: Into<PeerRef>, S: Into<PeerRef>>(
+        &self,
+        destination: C,
+        message_ids: &[i32],
+        source: S,
+        options: ForwardOptions,
+    ) -> Result<Vec<Option<Message>>, InvocationError> {
         let peer = destination.into();
+        let ForwardOptions {
+            hide_sender,
+            hide_captions,
+            with_my_score,
+            video_timestamp,
+            options,
+        } = options;
         let request = tl::functions::messages::ForwardMessages {
-            silent: false,
-            background: false,
-            with_my_score: false,
-            drop_author: false,
-            drop_media_captions: false,
+            silent: options.silent,
+            background: options.background,
+            with_my_score,
+            // Only copies can have no captions, as in TDLib.
+            drop_author: hide_sender || hide_captions,
+            drop_media_captions: hide_captions,
             from_peer: source.into().into(),
             id: message_ids.to_vec(),
             random_id: generate_random_ids(message_ids.len()),
             to_peer: peer.into(),
-            top_msg_id: None,
+            top_msg_id: options.raw_topic(),
             reply_to: None,
-            schedule_date: None,
-            schedule_repeat_period: None,
-            send_as: None,
-            noforwards: false,
+            schedule_date: options.schedule_date,
+            schedule_repeat_period: options.repeat_period,
+            send_as: options.send_as.map(Into::into),
+            noforwards: options.protected,
             quick_reply_shortcut: None,
-            allow_paid_floodskip: false,
-            effect: None,
-            video_timestamp: None,
-            allow_paid_stars: None,
+            allow_paid_floodskip: options.allow_paid_broadcast,
+            effect: options.effect,
+            video_timestamp,
+            allow_paid_stars: options.paid_stars,
             suggested_post: None,
             from_ephemeral: false,
         };

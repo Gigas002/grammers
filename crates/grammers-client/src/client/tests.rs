@@ -19,7 +19,9 @@ use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
 
 use crate::client::{PasswordToken, SignInError};
 use crate::media::{InputMedia, InputVideo, Uploaded};
-use crate::message::{InputMessage, InputRichMessage, Message, ReplyTo, SendOptions};
+use crate::message::{
+    ForwardOptions, InputMessage, InputRichMessage, Message, ReplyTo, SendOptions,
+};
 use crate::peer::{Role, User};
 use crate::test_server::{self, DH_PRIME, HOME_DC, OTHER_DC, SELF_ID, message, messages_slice};
 use crate::update::Update;
@@ -911,6 +913,87 @@ async fn messages_are_sent_with_every_option() {
             .await
             .unwrap();
     }
+}
+
+#[tokio::test]
+async fn messages_are_forwarded_with_every_option() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::clone(&requests);
+    let client = test_server::client(move |_, request| {
+        let request = tl::functions::messages::ForwardMessages::from_boxed_bytes(request).unwrap();
+        received.lock().unwrap().push(request);
+        Ok(tl::enums::Updates::TooLong.to_bytes())
+    })
+    .await;
+
+    let options = ForwardOptions::new()
+        .hide_captions(true)
+        .with_my_score(true)
+        .video_timestamp(Duration::from_secs(6))
+        .options(all_options());
+    for options in [
+        options,
+        ForwardOptions::new().hide_sender(true),
+        ForwardOptions::new().options(SendOptions::new().topic(1)),
+    ] {
+        client
+            .forward_messages_with_options(chat(), &[1, 2], chat(), options)
+            .await
+            .unwrap();
+    }
+
+    let mut requests = requests.lock().unwrap();
+    for request in requests.iter_mut() {
+        assert_eq!(request.random_id.len(), 2);
+        request.random_id.clear();
+    }
+    let default = tl::functions::messages::ForwardMessages {
+        silent: false,
+        background: false,
+        with_my_score: false,
+        drop_author: false,
+        drop_media_captions: false,
+        noforwards: false,
+        allow_paid_floodskip: false,
+        from_ephemeral: false,
+        from_peer: chat().into(),
+        id: vec![1, 2],
+        random_id: vec![],
+        to_peer: chat().into(),
+        top_msg_id: None,
+        reply_to: None,
+        schedule_date: None,
+        schedule_repeat_period: None,
+        send_as: None,
+        quick_reply_shortcut: None,
+        effect: None,
+        video_timestamp: None,
+        allow_paid_stars: None,
+        suggested_post: None,
+    };
+    let every_option = tl::functions::messages::ForwardMessages {
+        silent: true,
+        background: true,
+        with_my_score: true,
+        // Captions can only be removed from copies.
+        drop_author: true,
+        drop_media_captions: true,
+        noforwards: true,
+        allow_paid_floodskip: true,
+        top_msg_id: Some(5),
+        schedule_date: Some(1000),
+        schedule_repeat_period: Some(86400),
+        send_as: Some(chat().into()),
+        effect: Some(8),
+        video_timestamp: Some(6),
+        allow_paid_stars: Some(9),
+        ..default.clone()
+    };
+    let copy = tl::functions::messages::ForwardMessages {
+        drop_author: true,
+        ..default.clone()
+    };
+    assert_eq!(*requests, [every_option, copy, default]);
 }
 
 #[tokio::test]
