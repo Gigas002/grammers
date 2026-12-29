@@ -180,13 +180,12 @@ impl Database {
 
     #[cfg(feature = "encrypted-storage")]
     fn vacuum_if_file(&self) {
-        if !self.is_memory {
-            if let Err(err) = self
+        if !self.is_memory
+            && let Err(err) = self
                 .conn
                 .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
-            {
-                warn!(%err, "the session file may still have copies of its previous secrets");
-            }
+        {
+            warn!(%err, "the session file may still have copies of its previous secrets");
         }
     }
 

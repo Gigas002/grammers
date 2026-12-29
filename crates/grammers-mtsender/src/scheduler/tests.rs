@@ -310,12 +310,12 @@ fn cancelled_waiter_gives_back_its_slot() {
     }
 
     let gate = Arc::new(PriorityGate::new(1));
-    let mut first = Box::pin(gate.acquire(RequestLane::Media));
+    let mut first = std::pin::pin!(gate.acquire(RequestLane::Media));
     let std::task::Poll::Ready(permit) = poll(first.as_mut()) else {
         panic!("the gate should be free");
     };
     let mut cancelled = Box::pin(gate.acquire(RequestLane::Interactive));
-    let mut waiting = Box::pin(gate.acquire(RequestLane::Media));
+    let mut waiting = std::pin::pin!(gate.acquire(RequestLane::Media));
     assert!(poll(cancelled.as_mut()).is_pending());
     assert!(poll(waiting.as_mut()).is_pending());
 
