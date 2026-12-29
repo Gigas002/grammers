@@ -118,3 +118,19 @@ async fn datacenters_with_invalid_addresses_are_ignored() {
     assert_eq!(ipv4(2), "127.0.0.1:80");
     assert_eq!(ipv4(4), "10.0.0.4:443");
 }
+
+// The old address was saved after the new one, so clients never moved to another address.
+#[tokio::test]
+async fn new_address_of_the_connected_datacenter_is_kept() {
+    let session = session(&[(2, "127.0.0.1:80".parse().unwrap())]);
+    let pool = SenderPool::new(Arc::clone(&session), 1);
+    let connected = session.dc_option(2).unwrap().unwrap();
+    pool.runner
+        .save_connection(connected, [0x11; 256], &[dc_option(2, "10.0.0.2", 443)])
+        .await
+        .unwrap();
+
+    let saved = session.dc_option(2).unwrap().unwrap();
+    assert_eq!(saved.ipv4.to_string(), "10.0.0.2:443");
+    assert_eq!(saved.auth_key, Some([0x11; 256]));
+}

@@ -36,6 +36,8 @@ const UPDATES_DROPPED_LOG_COOLDOWN: Duration = Duration::from_secs(300);
 
 type InvokeResponse = Vec<u8>;
 
+type EncryptedSender = Sender<Box<dyn transport::Transport + Send>, mtp::Encrypted>;
+
 enum Request {
     Invoke {
         dc_id: i32,
@@ -383,22 +385,21 @@ impl SenderPoolRunner {
     }
 
     async fn create_connection(&mut self, dc_id: i32) -> Result<&ConnectionInfo, InvocationError> {
-        let mut dc_option = match self.session.dc_option(dc_id)? {
+        let dc_option = match self.session.dc_option(dc_id)? {
             Some(x) => x,
             None => return Err(InvocationError::InvalidDc),
         };
 
-        let sender = self.connect_sender(&dc_option).await?;
-
-        dc_option.auth_key = Some(sender.auth_key());
-        self.session.set_dc_option(&dc_option).await?;
+        let (sender, remote_config) = self.connect_sender(&dc_option).await?;
+        self.save_connection(dc_option, sender.auth_key(), &remote_config.dc_options)
+            .await?;
 
         let (rpc_tx, rpc_rx) = mpsc::unbounded_channel();
         let abort_handle = self.connection_pool.spawn(run_sender(
             sender,
             rpc_rx,
             self.updates_tx.clone(),
-            dc_option.id == self.session.home_dc_id()?,
+            dc_id == self.session.home_dc_id()?,
         ));
         self.connections.push(ConnectionInfo {
             dc_id,
@@ -411,7 +412,7 @@ impl SenderPoolRunner {
     async fn connect_sender(
         &mut self,
         dc_option: &DcOption,
-    ) -> Result<Sender<Box<dyn transport::Transport + Send>, mtp::Encrypted>, InvocationError> {
+    ) -> Result<(EncryptedSender, tl::types::Config), InvocationError> {
         let addresses = address_candidates(
             dc_option,
             self.connection_params.use_ipv6,
@@ -508,8 +509,7 @@ impl SenderPoolRunner {
                         Err(e) => return Err(e),
                     };
 
-                self.update_dc_options(&remote_config.dc_options).await?;
-                return Ok(sender);
+                return Ok((sender, remote_config));
             }
 
             #[cfg(feature = "proxy")]
@@ -527,6 +527,19 @@ impl SenderPoolRunner {
                 "failed to connect to datacenter",
             )
         })))
+    }
+
+    /// Remember the authorization key of a connection, and then the server's configuration, which
+    /// can have a new address for the same datacenter.
+    async fn save_connection(
+        &self,
+        mut dc_option: DcOption,
+        auth_key: [u8; 256],
+        dc_options: &[tl::enums::DcOption],
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        dc_option.auth_key = Some(auth_key);
+        self.session.set_dc_option(&dc_option).await?;
+        self.update_dc_options(dc_options).await
     }
 
     /// Remember the addresses of the datacenters in the server's configuration.
@@ -576,7 +589,7 @@ impl SenderPoolRunner {
 }
 
 async fn run_sender(
-    mut sender: Sender<Box<dyn transport::Transport + Send>, grammers_mtproto::mtp::Encrypted>,
+    mut sender: EncryptedSender,
     mut rpc_rx: mpsc::UnboundedReceiver<Rpc>,
     updates: mpsc::Sender<UpdatesLike>,
     home_sender: bool,
