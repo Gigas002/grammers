@@ -387,11 +387,11 @@ async fn download_ranges_only_request_what_they_need() {
 
 /// A file which does not exist yet, and is deleted at the end of the test.
 #[cfg(feature = "fs")]
-struct TempPath(std::path::PathBuf);
+pub(super) struct TempPath(pub(super) std::path::PathBuf);
 
 #[cfg(feature = "fs")]
 impl TempPath {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         Self(std::env::temp_dir().join(format!("grammers-client-{name}-{}", std::process::id())))
     }
 }

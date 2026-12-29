@@ -384,7 +384,7 @@ With real accounts, only the user can try it: tests never contact Telegram.
 - [x] 1.3 keys and connections for the CDN (`e809bb3`, `f76bc5a`): a datacenter of the CDN is told
   apart from the normal one with the same number, so 2.9 has to keep that.
 - [x] 1.4 downloads from the CDN (`4d5e4b4`, `d8409f3`): the counter of the CDN's encryption was
-  also wrong (`cf3834b`). `Client::download_media` doesn't use it yet: 2.8.
+  also wrong (`cf3834b`). `Client::download_media_with_cdn` came with 2.8.
 - [x] 1.5 Argon2id (`53f4c41`, `2b27994`): the session is version 3. Opening an encrypted one takes
   about 90 ms instead of 3 ms, and 2 s without optimizations.
 - [x] 1.6 the list, in the commit of this plan.

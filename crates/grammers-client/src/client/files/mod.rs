@@ -12,11 +12,9 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 #[cfg(feature = "fs")]
-use std::sync::atomic::AtomicI32;
-#[cfg(any(feature = "fs", feature = "transfers"))]
-use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 #[cfg(feature = "transfers")]
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(feature = "fs")]
 use std::{io::SeekFrom, path::Path};
 
@@ -433,6 +431,27 @@ impl DownloadIter {
         Ok(bytes)
     }
 
+    /// Downloads the part that starts at the offset, of a file that has all of the size.
+    #[cfg(feature = "fs")]
+    async fn part(&mut self, offset: usize, size: usize) -> Result<Vec<u8>, InvocationError> {
+        let mut request = match &self.variant {
+            DownloadIterVariant::Request(request) => request.clone(),
+            _ => return Err(io::Error::other("media not downloadable").into()),
+        };
+        request.precise = true;
+        request.offset = offset as i64;
+        request.limit = MAX_CHUNK_SIZE;
+
+        let bytes = self.fetch(&mut request).await?;
+        if bytes.len() < (size - offset).min(MAX_CHUNK_SIZE as usize) {
+            return Err(InvocationError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the file is smaller than expected",
+            )));
+        }
+        Ok(bytes)
+    }
+
     /// Fetch and return the next chunk.
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>, InvocationError> {
         if self.done {
@@ -645,23 +664,39 @@ impl Client {
         downloadable: &D,
         path: P,
     ) -> Result<(), InvocationError> {
-        // Concurrent downloader
-        if let Some((location, size)) = downloadable
-            .to_raw_input_location()
-            .zip(downloadable.size())
-        {
-            let dc_id = downloadable
-                .dc_id()
-                .map_or_else(|| self.0.session.home_dc_id(), Ok)?;
-            if size > BIG_FILE_SIZE {
-                return self
-                    .download_media_concurrent(location, size, path, WORKER_COUNT, dc_id)
-                    .await;
-            }
-        }
+        self.download_media_from(downloadable, path, || self.iter_download(downloadable))
+            .await
+    }
 
-        let mut download = self.iter_download(downloadable);
-        Ok(Client::load(path, &mut download).await?)
+    /// Downloads a media file like [`Client::download_media`], but from Telegram's CDN if it's there.
+    ///
+    /// See [`DownloadIter::cdn_supported`] to know what it is.
+    #[cfg(all(feature = "fs", feature = "cdn"))]
+    pub async fn download_media_with_cdn<D: Downloadable, P: AsRef<Path>>(
+        &self,
+        downloadable: &D,
+        path: P,
+    ) -> Result<(), InvocationError> {
+        self.download_media_from(downloadable, path, || {
+            self.iter_download(downloadable).cdn_supported(true)
+        })
+        .await
+    }
+
+    #[cfg(feature = "fs")]
+    async fn download_media_from<D: Downloadable, P: AsRef<Path>>(
+        &self,
+        downloadable: &D,
+        path: P,
+        iter_download: impl Fn() -> DownloadIter,
+    ) -> Result<(), InvocationError> {
+        match downloadable.size() {
+            Some(size) if size > BIG_FILE_SIZE && downloadable.to_data().is_none() => {
+                let workers = (0..WORKER_COUNT).map(|_| iter_download()).collect();
+                Client::load_concurrently(path, workers, size).await
+            }
+            _ => Ok(Client::load(path, &mut iter_download()).await?),
+        }
     }
 
     #[cfg(feature = "fs")]
@@ -674,50 +709,28 @@ impl Client {
         file.flush().await
     }
 
-    /// Downloads a `Document` to specified path using multiple connections
+    /// Downloads several parts of a file of a known size at once, one for each of the `workers`.
     #[cfg(feature = "fs")]
-    async fn download_media_concurrent<P: AsRef<Path>>(
-        &self,
-        location: tl::enums::InputFileLocation,
-        size: usize,
+    async fn load_concurrently<P: AsRef<Path>>(
         path: P,
-        workers: usize,
-        dc_id: i32,
+        workers: Vec<DownloadIter>,
+        size: usize,
     ) -> Result<(), InvocationError> {
         // Allocate
         let mut file = fs::File::create(path).await.map_err(InvocationError::Io)?;
         file.set_len(size as u64)
             .await
             .map_err(InvocationError::Io)?;
-        file.seek(SeekFrom::Start(0))
-            .await
-            .map_err(InvocationError::Io)?;
 
-        let dc_id = AtomicI32::new(dc_id);
-        let offsets = (0..size).step_by(MAX_CHUNK_SIZE as usize);
-        let mut parts = stream::iter(offsets)
-            .map(async |offset| {
-                let request = tl::functions::upload::GetFile {
-                    precise: true,
-                    cdn_supported: false,
-                    location: location.clone(),
-                    offset: offset as i64,
-                    limit: MAX_CHUNK_SIZE,
-                };
-                let mut part_dc_id = dc_id.load(Ordering::Relaxed);
-                let file = self.invoke_in_file_dc(&mut part_dc_id, &request).await?;
-                dc_id.store(part_dc_id, Ordering::Relaxed);
-
-                let bytes = extract_file_bytes(file)?;
-                if bytes.len() < (size - offset).min(MAX_CHUNK_SIZE as usize) {
-                    return Err(InvocationError::Io(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "the file is smaller than expected",
-                    )));
-                }
-                Ok((offset as u64, bytes))
-            })
-            .buffer_unordered(workers);
+        let offsets = &Mutex::new((0..size).step_by(MAX_CHUNK_SIZE as usize));
+        let workers = workers.into_iter().map(|worker| {
+            Box::pin(stream::unfold(worker, async |mut worker| {
+                let offset = offsets.lock().unwrap().next()?;
+                let part = worker.part(offset, size).await;
+                Some((part.map(|bytes| (offset as u64, bytes)), worker))
+            }))
+        });
+        let mut parts = stream::select_all(workers);
 
         let mut pos = 0;
         while let Some(part) = parts.next().await {

@@ -118,13 +118,13 @@ impl TestCdn {
                 }
                 upload::GetCdnFileHashes::CONSTRUCTOR_ID => {
                     let request = upload::GetCdnFileHashes::from_boxed_bytes(request).unwrap();
-                    assert_eq!(request.file_token, [token]);
+                    assert!((1..=token).contains(&request.file_token[0]));
                     let hashes = hashes_from(contents, request.offset);
                     ("hashes", Ok(hashes.to_bytes()))
                 }
                 upload::ReuploadCdnFile::CONSTRUCTOR_ID => {
                     let request = upload::ReuploadCdnFile::from_boxed_bytes(request).unwrap();
-                    assert_eq!(request.file_token, [token]);
+                    assert!((1..=token).contains(&request.file_token[0]));
                     assert_eq!(request.request_token, [4]);
                     uploaded = true;
                     ("upload", Ok(hashes_from(contents, 0).to_bytes()))
@@ -142,7 +142,7 @@ impl TestCdn {
                 }
                 upload::GetCdnFile::CONSTRUCTOR_ID => {
                     let request = upload::GetCdnFile::from_boxed_bytes(request).unwrap();
-                    assert_eq!(request.file_token, [token]);
+                    assert!((1..=token).contains(&request.file_token[0]));
                     token_requests += 1;
                     let mut contents = contents[..self.size_in_cdn].to_vec();
                     if self.tampers {
@@ -350,4 +350,36 @@ async fn incomplete_files_of_the_cdn_are_errors() {
         "{:?}",
         result.map(|downloaded| downloaded.len())
     );
+}
+
+// Only the iterator could use the CDN.
+#[cfg(feature = "fs")]
+#[tokio::test]
+async fn media_is_saved_from_the_cdn_in_simultaneous_parts() {
+    use crate::client::files::tests::TempPath;
+    use crate::client::files::{BIG_FILE_SIZE, WORKER_COUNT};
+
+    let path = TempPath::new("cdn");
+    for (size, workers) in [(1000, 1), (BIG_FILE_SIZE + 1000, WORKER_COUNT)] {
+        let contents = file_contents(size);
+        let (client, requests, _) = TestCdn::new(contents.clone()).start().await;
+        let file = TestFile {
+            size: Some(size),
+            ..Default::default()
+        };
+
+        client
+            .download_media_with_cdn(&file, &path.0)
+            .await
+            .unwrap();
+        assert!(std::fs::read(&path.0).unwrap() == contents);
+        assert_eq!(count(&requests, "redirect"), workers);
+        assert_eq!(count(&requests, "file"), 0);
+    }
+
+    // It has to be chosen.
+    let (client, requests, _) = TestCdn::new(file_contents(1000)).start().await;
+    let file = TestFile::default();
+    client.download_media(&file, &path.0).await.unwrap();
+    assert_eq!(count(&requests, "redirect"), 0);
 }
