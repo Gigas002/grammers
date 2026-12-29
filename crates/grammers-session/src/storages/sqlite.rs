@@ -314,6 +314,37 @@ impl Database {
             Ok(result)
         }
     }
+
+    /// Stores the peer, but keeps what was known about it if the new information lacks it.
+    fn store_peer(&self, peer: PeerInfo) -> Result<(), SqliteSessionError> {
+        let peer = if let Some(mut existing_peer) = self.load_peer(peer.id())? {
+            existing_peer.extend_info(&peer);
+            existing_peer
+        } else {
+            peer
+        };
+        let peer_id = peer.id().bot_api_dialog_id_unchecked();
+        let hash = peer.auth().map(|a| a.hash());
+        let subtype = encode_peer_subtype(&peer);
+        #[cfg(feature = "encrypted-storage")]
+        {
+            let (plain_hash, sealed_hash) = seal_peer_hash(&self.encryption_key, peer_id, hash)?;
+            self.conn
+                .prepare_cached(
+                    "INSERT OR REPLACE INTO peer_info (peer_id, hash, sealed_hash, subtype) VALUES (?1, ?2, ?3, ?4)",
+                )?
+                .execute(params![peer_id, plain_hash, sealed_hash, subtype])?;
+        }
+        #[cfg(not(feature = "encrypted-storage"))]
+        {
+            self.conn
+                .prepare_cached(
+                    "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
+                )?
+                .execute(params![peer_id, hash, subtype])?;
+        }
+        Ok(())
+    }
 }
 
 impl SqliteSession {
@@ -576,85 +607,19 @@ impl Session for SqliteSession {
     }
 
     fn cache_peer(&self, peer: PeerInfo) -> BoxFuture<'_, Result<(), SqliteSessionError>> {
+        self.cache_peers(vec![peer])
+    }
+
+    fn cache_peers(&self, peers: Vec<PeerInfo>) -> BoxFuture<'_, Result<(), SqliteSessionError>> {
         Box::pin(async move {
             let db = self
                 .database
                 .lock()
                 .map_err(|_| SqliteSessionError::Poisoned)?;
-            let peer = if let Some(mut existing_peer) = db.load_peer(peer.id())? {
-                existing_peer.extend_info(&peer);
-                existing_peer
-            } else {
-                peer
-            };
-            let peer_id = peer.id().bot_api_dialog_id_unchecked();
-            let hash = peer.auth().map(|a| a.hash());
-            let subtype = encode_peer_subtype(&peer);
-            #[cfg(feature = "encrypted-storage")]
-            {
-                let (plain_hash, sealed_hash) = seal_peer_hash(&db.encryption_key, peer_id, hash)?;
-                db.conn.execute(
-                    "INSERT OR REPLACE INTO peer_info (peer_id, hash, sealed_hash, subtype) VALUES (?1, ?2, ?3, ?4)",
-                    params![peer_id, plain_hash, sealed_hash, subtype],
-                )?;
-            }
-            #[cfg(not(feature = "encrypted-storage"))]
-            {
-                db.conn.execute(
-                    "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
-                    params![peer_id, hash, subtype],
-                )?;
-            }
-            Ok(())
-        })
-    }
-
-    fn cache_peers(&self, peers: Vec<PeerInfo>) -> BoxFuture<'_, Result<(), SqliteSessionError>> {
-        Box::pin(async move {
-            let mut db = self
-                .database
-                .lock()
-                .map_err(|_| SqliteSessionError::Poisoned)?;
-            let mut extended_peers = Vec::with_capacity(peers.len());
+            // Can be unchecked because nothing else uses the connection while it's locked.
+            let tx = db.conn.unchecked_transaction()?;
             for peer in peers {
-                let merged = if let Some(mut existing) = db.load_peer(peer.id())? {
-                    existing.extend_info(&peer);
-                    existing
-                } else {
-                    peer
-                };
-                extended_peers.push(merged);
-            }
-
-            #[cfg(feature = "encrypted-storage")]
-            let key = db.encryption_key.clone();
-            let tx = db.conn.transaction()?;
-            {
-                #[cfg(feature = "encrypted-storage")]
-                {
-                    let mut stmt = tx.prepare(
-                        "INSERT OR REPLACE INTO peer_info (peer_id, hash, sealed_hash, subtype) VALUES (?1, ?2, ?3, ?4)",
-                    )?;
-                    for peer in extended_peers {
-                        let peer_id = peer.id().bot_api_dialog_id_unchecked();
-                        let hash = peer.auth().map(|a| a.hash());
-                        let (plain_hash, sealed_hash) = seal_peer_hash(&key, peer_id, hash)?;
-                        let subtype = encode_peer_subtype(&peer);
-                        stmt.execute(params![peer_id, plain_hash, sealed_hash, subtype])?;
-                    }
-                }
-                #[cfg(not(feature = "encrypted-storage"))]
-                {
-                    let mut stmt = tx.prepare(
-                        "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
-                    )?;
-                    for peer in extended_peers {
-                        let peer_id = peer.id().bot_api_dialog_id_unchecked();
-                        let hash = peer.auth().map(|a| a.hash());
-                        let subtype = encode_peer_subtype(&peer);
-                        stmt.execute(params![peer_id, hash, subtype])?;
-                    }
-                }
+                db.store_peer(peer)?;
             }
             tx.commit()?;
             Ok(())

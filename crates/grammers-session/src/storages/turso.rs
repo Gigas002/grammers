@@ -369,6 +369,41 @@ impl TursoDb {
             }
         }
     }
+
+    /// Stores the peer, but keeps what was known about it if the new information lacks it.
+    async fn store_peer(&self, peer: PeerInfo) -> Result<(), TursoSessionError> {
+        let peer = if let Some(mut existing) = self.load_peer(peer.id()).await? {
+            existing.extend_info(&peer);
+            existing
+        } else {
+            peer
+        };
+        let peer_id = peer.id().bot_api_dialog_id_unchecked();
+        let hash = peer.auth().map(|a| a.hash());
+        let subtype = encode_peer_subtype(&peer).map_or(Value::Null, Value::Integer);
+        #[cfg(feature = "encrypted-storage")]
+        {
+            let (plain_hash, sealed_hash) = seal_peer_hash(&self.encryption_key, peer_id, hash)?;
+            let plain_val = plain_hash.map_or(Value::Null, Value::Integer);
+            let sealed_val = sealed_hash.map_or(Value::Null, Value::Blob);
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO peer_info (peer_id, hash, sealed_hash, subtype) VALUES (?1, ?2, ?3, ?4)",
+                    params![peer_id, plain_val, sealed_val, subtype],
+                )
+                .await?;
+        }
+        #[cfg(not(feature = "encrypted-storage"))]
+        {
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
+                    params![peer_id, hash.map_or(Value::Null, Value::Integer), subtype],
+                )
+                .await?;
+        }
+        Ok(())
+    }
 }
 
 impl TursoSession {
@@ -638,90 +673,16 @@ impl Session for TursoSession {
     }
 
     fn cache_peer(&self, peer: PeerInfo) -> BoxFuture<'_, Result<(), TursoSessionError>> {
-        Box::pin(async move {
-            let db = self.database.lock().await;
-            let peer = if let Some(mut existing) = db.load_peer(peer.id()).await? {
-                existing.extend_info(&peer);
-                existing
-            } else {
-                peer
-            };
-            let peer_id = peer.id().bot_api_dialog_id_unchecked();
-            let subtype = encode_peer_subtype(&peer).map_or(Value::Null, Value::Integer);
-            #[cfg(feature = "encrypted-storage")]
-            {
-                let (plain_hash, sealed_hash) =
-                    seal_peer_hash(&db.encryption_key, peer_id, peer.auth().map(|a| a.hash()))?;
-                let plain_val = plain_hash.map_or(Value::Null, Value::Integer);
-                let sealed_val = sealed_hash.map_or(Value::Null, Value::Blob);
-                db.conn
-                    .execute(
-                        "INSERT OR REPLACE INTO peer_info (peer_id, hash, sealed_hash, subtype) VALUES (?1, ?2, ?3, ?4)",
-                        params![peer_id, plain_val, sealed_val, subtype],
-                    )
-                    .await?;
-            }
-            #[cfg(not(feature = "encrypted-storage"))]
-            {
-                let hash = peer
-                    .auth()
-                    .map_or(Value::Null, |a| Value::Integer(a.hash()));
-                db.conn
-                    .execute(
-                        "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
-                        params![peer_id, hash, subtype],
-                    )
-                    .await?;
-            }
-            Ok(())
-        })
+        self.cache_peers(vec![peer])
     }
 
     fn cache_peers(&self, peers: Vec<PeerInfo>) -> BoxFuture<'_, Result<(), TursoSessionError>> {
         Box::pin(async move {
             let db = self.database.lock().await;
-            let mut extended_peers = Vec::with_capacity(peers.len());
-            for peer in peers {
-                let merged = if let Some(mut existing) = db.load_peer(peer.id()).await? {
-                    existing.extend_info(&peer);
-                    existing
-                } else {
-                    peer
-                };
-                extended_peers.push(merged);
-            }
-
             db.conn.execute("BEGIN IMMEDIATE", ()).await?;
             let result: Result<(), TursoSessionError> = async {
-                for peer in extended_peers {
-                    let peer_id = peer.id().bot_api_dialog_id_unchecked();
-                    let subtype = encode_peer_subtype(&peer).map_or(Value::Null, Value::Integer);
-                    #[cfg(feature = "encrypted-storage")]
-                    {
-                        let (plain_hash, sealed_hash) = seal_peer_hash(
-                            &db.encryption_key,
-                            peer_id,
-                            peer.auth().map(|a| a.hash()),
-                        )?;
-                        let plain_val = plain_hash.map_or(Value::Null, Value::Integer);
-                        let sealed_val = sealed_hash.map_or(Value::Null, Value::Blob);
-                        db.conn
-                            .execute(
-                                "INSERT OR REPLACE INTO peer_info (peer_id, hash, sealed_hash, subtype) VALUES (?1, ?2, ?3, ?4)",
-                                params![peer_id, plain_val, sealed_val, subtype],
-                            )
-                            .await?;
-                    }
-                    #[cfg(not(feature = "encrypted-storage"))]
-                    {
-                        let hash = peer.auth().map_or(Value::Null, |a| Value::Integer(a.hash()));
-                        db.conn
-                            .execute(
-                                "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
-                                params![peer_id, hash, subtype],
-                            )
-                            .await?;
-                    }
+                for peer in peers {
+                    db.store_peer(peer).await?;
                 }
                 Ok(())
             }

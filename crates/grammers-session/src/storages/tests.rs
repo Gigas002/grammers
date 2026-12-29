@@ -173,6 +173,18 @@ where
         })
     );
 
+    // The same goes for those repeated in the same batch.
+    let repeated_peers = [Some(PeerAuth::from_hash(-6)), None].map(|auth| PeerInfo::Channel {
+        id: 6,
+        auth,
+        kind: Some(ChannelKind::Broadcast),
+    });
+    session.cache_peers(repeated_peers.to_vec()).await.unwrap();
+    assert_eq!(
+        session.peer(PeerId::channel_unchecked(6)).await.unwrap(),
+        Some(repeated_peers[0].clone())
+    );
+
     assert_eq!(
         session.updates_state().await.unwrap(),
         UpdatesState::default()
