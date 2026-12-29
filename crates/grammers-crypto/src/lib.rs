@@ -15,6 +15,8 @@
 pub mod aead;
 pub mod aes;
 mod auth_key;
+#[cfg(feature = "cdn")]
+pub mod cdn;
 pub mod dh;
 mod factorize;
 pub mod hex;

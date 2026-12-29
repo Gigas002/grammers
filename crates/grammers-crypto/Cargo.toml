@@ -13,6 +13,8 @@ categories = ["cryptography"]
 default = []
 # Opt-in ChaCha20-Poly1305 AEAD envelope encryption for local storage.
 aead = ["dep:chacha20poly1305"]
+# Opt-in AES-256-CTR offset decryption and SHA-256 block verification for Telegram CDN files.
+cdn = []
 
 [dependencies]
 aes.workspace = true

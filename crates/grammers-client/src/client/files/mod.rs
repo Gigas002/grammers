@@ -43,6 +43,67 @@ fn extract_file_bytes(file: tl::enums::upload::File) -> Result<Vec<u8>, Invocati
     }
 }
 
+#[cfg(feature = "cdn")]
+fn tl_file_hashes_to_cdn(
+    hashes: &[tl::enums::FileHash],
+) -> Result<Vec<grammers_crypto::cdn::CdnFileHash>, InvocationError> {
+    hashes
+        .iter()
+        .map(|h| {
+            let tl::enums::FileHash::Hash(h) = h;
+            let hash: [u8; 32] = h.hash.as_slice().try_into().map_err(|_| {
+                InvocationError::Io(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    grammers_crypto::cdn::CdnError::InvalidHashLength(h.hash.len()),
+                ))
+            })?;
+            Ok(grammers_crypto::cdn::CdnFileHash {
+                offset: h.offset,
+                limit: h.limit,
+                hash,
+            })
+        })
+        .collect()
+}
+
+#[cfg(feature = "cdn")]
+fn hashes_cover_range(
+    offset: i64,
+    len: usize,
+    hashes: &[grammers_crypto::cdn::CdnFileHash],
+) -> bool {
+    let Some(end) = offset.checked_add(len as i64) else {
+        return false;
+    };
+    let mut cursor = offset;
+    while cursor < end {
+        let Some(entry) = hashes.iter().find(|h| h.limit > 0 && h.offset == cursor) else {
+            return false;
+        };
+        cursor += i64::from(entry.limit);
+    }
+    true
+}
+
+#[cfg(feature = "cdn")]
+pub(crate) fn decrypt_and_verify_tl_cdn_chunk(
+    redirect: &tl::types::upload::FileCdnRedirect,
+    offset: i64,
+    mut bytes: Vec<u8>,
+    file_hashes: &[tl::enums::FileHash],
+) -> Result<Vec<u8>, InvocationError> {
+    let hashes = tl_file_hashes_to_cdn(file_hashes)?;
+    grammers_crypto::cdn::decrypt_and_verify_cdn_chunk(
+        &redirect.encryption_key,
+        &redirect.encryption_iv,
+        offset,
+        &mut bytes,
+        &hashes,
+    )
+    .map_err(|err| InvocationError::Io(io::Error::new(io::ErrorKind::InvalidData, err)))?;
+    Ok(bytes)
+}
+
 /// Iterator returned by [`Client::iter_download`].
 pub struct DownloadIter {
     client: Client,
@@ -85,6 +146,16 @@ impl DownloadIter {
         self
     }
 
+    /// Enables or disables SHA-256 verified CDN downloads (`upload.File::CdnRedirect`).
+    /// Requires the opt-in `cdn` Cargo feature. Defaults to `false`.
+    #[cfg(feature = "cdn")]
+    pub fn cdn_supported(mut self, enabled: bool) -> Self {
+        if let DownloadIterVariant::Request(request) = &mut self.variant {
+            request.cdn_supported = enabled;
+        }
+        self
+    }
+
     /// Fetch and return the next chunk.
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>, InvocationError> {
         if self.done {
@@ -112,26 +183,37 @@ impl DownloadIter {
 
         loop {
             break match self.client.invoke_in_dc(dc, &request).await {
-                Ok(file) => match extract_file_bytes(file) {
-                    Ok(bytes) => {
-                        let reached_known_size = self
-                            .size
-                            .is_some_and(|size| request.offset as usize + bytes.len() >= size);
-
-                        if reached_known_size || bytes.len() < request.limit as usize {
-                            self.done = true;
-                            if bytes.is_empty() {
-                                break Ok(None);
-                            }
+                Ok(file) => {
+                    let bytes_res = match file {
+                        #[cfg(feature = "cdn")]
+                        tl::enums::upload::File::CdnRedirect(redirect) if request.cdn_supported => {
+                            self.client
+                                .download_cdn_chunk(dc, &redirect, request.offset, request.limit)
+                                .await
                         }
+                        other => extract_file_bytes(other),
+                    };
+                    match bytes_res {
+                        Ok(bytes) => {
+                            let reached_known_size = self
+                                .size
+                                .is_some_and(|size| request.offset as usize + bytes.len() >= size);
 
-                        request.offset += request.limit as i64;
-                        self.variant = DownloadIterVariant::Request(request);
+                            if reached_known_size || bytes.len() < request.limit as usize {
+                                self.done = true;
+                                if bytes.is_empty() {
+                                    break Ok(None);
+                                }
+                            }
 
-                        Ok(Some(bytes))
+                            request.offset += request.limit as i64;
+                            self.variant = DownloadIterVariant::Request(request);
+
+                            Ok(Some(bytes))
+                        }
+                        Err(e) => Err(e),
                     }
-                    Err(e) => Err(e),
-                },
+                }
                 Err(InvocationError::Rpc(err)) if &err.name == "AUTH_KEY_UNREGISTERED" => {
                     match self.client.copy_auth_to_dc(dc).await {
                         Ok(_) => continue,
@@ -150,6 +232,74 @@ impl DownloadIter {
 
 /// Method implementations related to uploading or downloading files.
 impl Client {
+    /// Fetches CDN RSA public keys from Telegram (`help.getCdnConfig`).
+    #[cfg(feature = "cdn")]
+    pub async fn fetch_cdn_config(&self) -> Result<tl::types::CdnConfig, InvocationError> {
+        let tl::enums::CdnConfig::Config(cfg) =
+            self.invoke(&tl::functions::help::GetCdnConfig {}).await?;
+        Ok(cfg)
+    }
+
+    #[cfg(feature = "cdn")]
+    async fn download_cdn_chunk(
+        &self,
+        main_dc: i32,
+        redirect: &tl::types::upload::FileCdnRedirect,
+        offset: i64,
+        limit: i32,
+    ) -> Result<Vec<u8>, InvocationError> {
+        let mut hashes = redirect.file_hashes.clone();
+        let mut reuploaded = false;
+        let bytes = loop {
+            let cdn_resp = self
+                .invoke_in_dc(
+                    redirect.dc_id,
+                    &tl::functions::upload::GetCdnFile {
+                        file_token: redirect.file_token.clone(),
+                        offset,
+                        limit,
+                    },
+                )
+                .await?;
+            match cdn_resp {
+                tl::enums::upload::CdnFile::File(file) => break file.bytes,
+                tl::enums::upload::CdnFile::ReuploadNeeded(reupload) => {
+                    if reuploaded {
+                        return Err(InvocationError::Io(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "CDN server repeatedly requested reupload",
+                        )));
+                    }
+                    reuploaded = true;
+                    hashes = self
+                        .invoke_in_dc(
+                            main_dc,
+                            &tl::functions::upload::ReuploadCdnFile {
+                                file_token: redirect.file_token.clone(),
+                                request_token: reupload.request_token,
+                            },
+                        )
+                        .await?;
+                }
+            }
+        };
+
+        let parsed_hashes = tl_file_hashes_to_cdn(&hashes)?;
+        if !hashes_cover_range(offset, bytes.len(), &parsed_hashes) {
+            hashes = self
+                .invoke_in_dc(
+                    main_dc,
+                    &tl::functions::upload::GetCdnFileHashes {
+                        file_token: redirect.file_token.clone(),
+                        offset,
+                    },
+                )
+                .await?;
+        }
+
+        decrypt_and_verify_tl_cdn_chunk(redirect, offset, bytes, &hashes)
+    }
+
     /// Returns a new iterator over the contents of a media document that will be downloaded.
     ///
     /// # Examples
