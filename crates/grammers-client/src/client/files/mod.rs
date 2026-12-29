@@ -8,7 +8,6 @@
 
 #[cfg(feature = "transfers")]
 use std::future::Future;
-use std::mem;
 #[cfg(feature = "transfers")]
 use std::pin::Pin;
 use std::sync::Arc;
@@ -203,7 +202,6 @@ enum DownloadIterVariant {
     Request(tl::functions::upload::GetFile),
     PreDownloaded(Vec<u8>),
     PreFailed(io::Error),
-    Empty,
 }
 
 impl DownloadIter {
@@ -400,23 +398,22 @@ impl DownloadIter {
         #[cfg(feature = "transfers")]
         self.check_cancel()?;
 
-        let variant = mem::replace(&mut self.variant, DownloadIterVariant::Empty);
-
-        let mut request = match variant {
-            DownloadIterVariant::Request(r) => r,
+        // The variant is not changed until the chunk is ready to be returned. Otherwise, after an
+        // error or if this future is dropped, it would seem that the file ends here.
+        let mut request = match &self.variant {
+            DownloadIterVariant::Request(request) => request.clone(),
             DownloadIterVariant::PreDownloaded(data) => {
-                self.done = true;
+                let data = data.clone();
                 #[cfg(feature = "transfers")]
-                {
-                    return self.apply_range_and_limits(0, data);
-                }
+                let data = self.apply_range_and_limits(0, data)?;
                 #[cfg(not(feature = "transfers"))]
-                return Ok(Some(data));
+                let data = Some(data);
+                self.done = true;
+                return Ok(data);
             }
             DownloadIterVariant::PreFailed(error) => {
-                return Err(InvocationError::Io(error));
+                return Err(io::Error::new(error.kind(), error.to_string()).into());
             }
-            DownloadIterVariant::Empty => return Ok(None),
         };
 
         let mut dc = self
@@ -442,30 +439,20 @@ impl DownloadIter {
                     };
                     match bytes_res {
                         Ok(bytes) => {
-                            let chunk_offset = request.offset;
-                            let reached_known_size = self
-                                .size
-                                .is_some_and(|size| request.offset as usize + bytes.len() >= size);
-
-                            if reached_known_size || bytes.len() < request.limit as usize {
-                                self.done = true;
-                                if bytes.is_empty() {
-                                    break Ok(None);
-                                }
-                            }
-
-                            request.offset += request.limit as i64;
-                            self.variant = DownloadIterVariant::Request(request);
+                            let done = bytes.len() < request.limit as usize
+                                || self.size.is_some_and(|size| {
+                                    request.offset as usize + bytes.len() >= size
+                                });
 
                             #[cfg(feature = "transfers")]
-                            {
-                                self.apply_range_and_limits(chunk_offset, bytes)
-                            }
+                            let bytes = self.apply_range_and_limits(request.offset, bytes)?;
                             #[cfg(not(feature = "transfers"))]
-                            {
-                                let _ = chunk_offset;
-                                Ok(Some(bytes))
-                            }
+                            let bytes = Some(bytes).filter(|bytes| !bytes.is_empty());
+
+                            self.done |= done;
+                            request.offset += i64::from(request.limit);
+                            self.variant = DownloadIterVariant::Request(request);
+                            Ok(bytes)
                         }
                         Err(e) => Err(e),
                     }

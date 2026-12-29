@@ -63,7 +63,7 @@ tracing.workspace = true
 url = { workspace = true, optional = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["signal"] }
+tokio = { workspace = true, features = ["io-util", "net", "signal", "time"] }
 tracing-subscriber.workspace = true
 
 [[example]]

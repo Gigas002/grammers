@@ -1,4 +1,7 @@
+use grammers_tl_types::{Deserializable, Serializable};
+
 use super::*;
+use crate::test_server::{self, Answer};
 
 #[test]
 fn cdn_redirect_returns_unsupported_error_instead_of_panicking() {
@@ -158,4 +161,76 @@ async fn download_iter_supports_byte_ranges_progress_cancel_and_max_bytes() {
         .await
         .unwrap_err();
     assert_eq!(cancel_err.kind(), io::ErrorKind::Interrupted);
+}
+
+struct TestFile {
+    size: Option<usize>,
+}
+
+impl Downloadable for TestFile {
+    fn to_raw_input_location(&self) -> Option<tl::enums::InputFileLocation> {
+        Some(
+            tl::types::InputDocumentFileLocation {
+                id: 1,
+                access_hash: 2,
+                file_reference: vec![],
+                thumb_size: String::new(),
+            }
+            .into(),
+        )
+    }
+
+    fn size(&self) -> Option<usize> {
+        self.size
+    }
+}
+
+/// Every four bytes of the file are different.
+fn file_contents(size: usize) -> Vec<u8> {
+    (0..size as u32 / 4).flat_map(u32::to_le_bytes).collect()
+}
+
+/// Answers a request to get a part of a file.
+fn file_part(contents: &[u8], request: &[u8]) -> Answer {
+    let request = tl::functions::upload::GetFile::from_boxed_bytes(request).unwrap();
+    let start = (request.offset as usize).min(contents.len());
+    let end = (start + request.limit as usize).min(contents.len());
+    let file: tl::enums::upload::File = tl::types::upload::File {
+        r#type: tl::enums::storage::FileType::FileUnknown,
+        mtime: 0,
+        bytes: contents[start..end].to_vec(),
+    }
+    .into();
+    Ok(file.to_bytes())
+}
+
+#[tokio::test]
+async fn download_continues_after_an_error() {
+    let contents = file_contents(MAX_CHUNK_SIZE as usize * 2 + 1000);
+    let file = contents.clone();
+    let mut requests = 0;
+    let client = test_server::client(move |_, request| {
+        requests += 1;
+        if requests == 2 {
+            return Err((500, "TIMEOUT"));
+        }
+        file_part(&file, request)
+    })
+    .await;
+
+    let mut download = client.iter_download(&TestFile {
+        size: Some(contents.len()),
+    });
+    let mut downloaded = Vec::new();
+    let mut errors = 0;
+    loop {
+        match download.next().await {
+            Ok(Some(chunk)) => downloaded.extend(chunk),
+            Ok(None) => break,
+            Err(_) => errors += 1,
+        }
+    }
+
+    assert_eq!(errors, 1);
+    assert!(downloaded == contents, "got {} bytes", downloaded.len());
 }

@@ -130,6 +130,8 @@ pub mod message;
 #[cfg(any(feature = "entities", feature = "markdown", feature = "html"))]
 pub mod parsers;
 pub mod peer;
+#[cfg(test)]
+pub(crate) mod test_server;
 pub mod update;
 pub(crate) mod utils;
 
