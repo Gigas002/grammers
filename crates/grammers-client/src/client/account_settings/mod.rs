@@ -145,7 +145,7 @@ impl From<InputPrivacyRuleSpec> for tl::enums::InputPrivacyRule {
 }
 
 /// Account-wide global privacy settings (`GlobalPrivacySettings`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct GlobalPrivacyConfig {
     pub archive_and_mute_new_noncontact_peers: bool,
     pub keep_archived_unmuted: bool,
@@ -154,6 +154,8 @@ pub struct GlobalPrivacyConfig {
     pub new_noncontact_peers_require_premium: bool,
     pub display_gifts_button: bool,
     pub noncontact_peers_paid_stars: Option<i64>,
+    /// The kinds of gifts that nobody can send to the account.
+    pub disallowed_gifts: Option<tl::enums::DisallowedGiftsSettings>,
 }
 
 impl From<tl::enums::GlobalPrivacySettings> for GlobalPrivacyConfig {
@@ -167,6 +169,7 @@ impl From<tl::enums::GlobalPrivacySettings> for GlobalPrivacyConfig {
                 new_noncontact_peers_require_premium: s.new_noncontact_peers_require_premium,
                 display_gifts_button: s.display_gifts_button,
                 noncontact_peers_paid_stars: s.noncontact_peers_paid_stars,
+                disallowed_gifts: s.disallowed_gifts,
             },
         }
     }
@@ -182,7 +185,7 @@ impl From<GlobalPrivacyConfig> for tl::enums::GlobalPrivacySettings {
             new_noncontact_peers_require_premium: cfg.new_noncontact_peers_require_premium,
             display_gifts_button: cfg.display_gifts_button,
             noncontact_peers_paid_stars: cfg.noncontact_peers_paid_stars,
-            disallowed_gifts: None,
+            disallowed_gifts: cfg.disallowed_gifts,
         }
         .into()
     }
