@@ -30,6 +30,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - `grammers-client` (opt-in `folders`, `topics`, `contacts`, `scheduling` Cargo features + `Client::leave_chat`): chat folders & shareable chatlists, Saved Messages sub-dialogs, forum topics CRUD & pagination, contacts management, scheduled message management, and safe group/channel `leave_chat`.
 - `grammers-client` (opt-in `polls`, `bots-extended`, `peer-admin` Cargo features): polls/quizzes/votes & Layer 238 to-do lists, `/start` deep links/bot commands/callback answers, and group/channel creation, administration, invite links, join requests, and admin log.
 - `grammers-client` (opt-in `translate`, `transcribe`, `passkeys`, `calls`, `stories` Cargo features): message/text translation with tone & peer toggle, voice/video-note audio transcription & rating, WebAuthn passkey login/registration/management, 1:1 & group/conference call signaling (`phone.*`, including `tde2e` join/chain-block hooks), and Telegram Stories reading, reacting, publishing, editing, stealth mode, viewer lists, and albums.
+- Downloads from Telegram's CDN with its own RSA keys and authorization keys (`cdn` feature): `SenderPoolHandle::{invoke_in_cdn, set_cdn_keys}` in `grammers-mtsender`, `authentication::step2_cdn` in `grammers-mtproto`, and RSA keys in PEM format with their fingerprint in `grammers-crypto`.
+- `grammers-crypto::aead`: `SecretKey::stretch` derives a key from a passphrase with Argon2id, and `EnvelopeFormat::GRAMMERS_V2` marks what is encrypted with one.
+- `docs/PARITY.md`, with what TDLib has that is missing here, and `docs/PLAN.md`.
 - `ConnectionParams::connect_timeout` (30 seconds by default), which also covers the handshake.
 - `grammers-crypto`: `two_factor_auth::generate_a`, for the secret exponent of `calculate_2fa`.
 - `DialogFolder::{title_entities, title_noanimate, has_my_invites}` and `GlobalPrivacyConfig::disallowed_gifts`, so that editing one of them does not reset these.
@@ -48,6 +51,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - **Breaking**: new error variants: `authentication::Error::InvalidPq`, `DeserializeError::BadPadding`, and `UnsupportedVersion` in the errors of the SQLite and Turso sessions, for databases of newer versions.
 - **Breaking**: `Message::refetch` takes `&mut self`.
 - **Breaking**: `GlobalPrivacyConfig` is no longer `Eq`, and it and `DialogFolder` have new public fields.
+- **Breaking**: participants can also be channels: `Participant::user` is now a method that returns an `Option`, and `Participant::peer` has the user or the channel.
+- **Breaking**: encrypted sessions derive their key with Argon2id instead of a single SHA-256. All sessions are converted when they're opened, and previous versions can't open them afterwards. Opening an encrypted one takes about 90 ms instead of 3 ms, and about 2 seconds if `argon2` is built without optimizations.
+- **Breaking**: new error variant `AeadError::InvalidParams`.
 - Transport errors are always `InvocationError::Transport`, and the value of an RPC error is only taken from a whole number in its name (`FLOOD_WAIT_31`, but not `2FA_CONFIRM_WAIT_300`'s 2).
 - Uploading an empty file, or a stream shorter than its size, is an error, as is downloading a file that ends up incomplete.
 - The ID of photos and documents that have expired is 0, and documents have no name.
@@ -73,6 +79,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - Proxy usernames and passwords with special characters work in `ProxyPool`.
 - Sessions know which user is logged in after changing accounts, and `Session::peer_ref` returns its real ID. Messages can be sent to and found in the chat with yourself.
 - SQLite and Turso sessions keep the access hash of peers that are repeated in a response, and can be opened after an interrupted migration.
+- Files from the CDN no longer fail their verification when the end of their initialization vector isn't zero. They can have any size, and are downloaded from the main datacenter when the CDN can't be used.
 - `DownloadIter` continues after an error or a cancellation instead of ending as if the file was complete, and downloads no longer repeat a request forever after signing out.
 - Resumed downloads, byte ranges, and unusual chunk sizes no longer cross blocks of 1 MiB, which Telegram rejects.
 - Uploads from a stream longer than the size send exactly that size.
@@ -84,7 +91,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - `User::bot_supports_chats` returned the opposite.
 - Markdown messages keep their line breaks, list markers and text that looks like HTML.
 - Rich messages are sent when editing, results of inline queries end, bans of many years don't end in the past, and the SVG outlines of stickers are valid.
-- Many panics are now errors, or skip what isn't known: banned channels in the list of participants, dialogs without information, expired media, sign-ins that need a payment, messages that no longer exist, and unexpected responses.
+- Many panics are now errors, or skip what isn't known: dialogs without information, expired media, sign-ins that need a payment, messages that no longer exist, and unexpected responses.
 - `grammers-tl-parser` no longer panics on comments with non-ASCII characters.
 
 ### Removed
