@@ -145,3 +145,33 @@ fn proxy_pool_rotates_and_invokes_failover_hook() {
     assert_eq!(pool.advance_on_error(&err), Some(p1));
     assert_eq!(switches.load(Ordering::SeqCst), 2);
 }
+
+// The credentials were written as they are. The pool connects using this URL, so proxies with
+// characters such as `@`, `:` or `/` in the password could not be used, or got another password.
+#[test]
+fn credentials_with_special_characters_survive_the_url() {
+    for scheme in ["socks5", "http"] {
+        for password in ["p@ss:w/rd#1?", "100%", "ünï çødé"] {
+            let parsed =
+                ProxyConfig::from_url(&format!("{scheme}://user:x@127.0.0.1:1080")).unwrap();
+            let config = match parsed {
+                ProxyConfig::Socks5 { host, port, .. } => ProxyConfig::Socks5 {
+                    host,
+                    port,
+                    username: Some("us@er".to_owned()),
+                    password: Some(password.to_owned()),
+                },
+                ProxyConfig::Http { host, port, .. } => ProxyConfig::Http {
+                    host,
+                    port,
+                    username: Some("us@er".to_owned()),
+                    password: Some(password.to_owned()),
+                    http_only: true,
+                },
+                ProxyConfig::MtProto { .. } => unreachable!(),
+            };
+            let again = ProxyConfig::from_url(&config.to_url()).unwrap();
+            assert!(again == config, "{}", config.to_url());
+        }
+    }
+}

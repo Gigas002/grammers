@@ -269,6 +269,8 @@ fn format_auth_url(
     http_only: bool,
 ) -> String {
     let host_fmt = format_host(host);
+    let username = username.map(http_connect::percent_encode);
+    let password = password.map(http_connect::percent_encode);
     let auth = match (username, password) {
         (Some(u), Some(p)) if !u.is_empty() || !p.is_empty() => format!("{u}:{p}@"),
         (Some(u), None) if !u.is_empty() => format!("{u}@"),
