@@ -597,15 +597,18 @@ impl MessageBoxes {
     pub fn get_difference(&self) -> Option<tl::functions::updates::GetDifference> {
         for entry in [Key::Common, Key::Secondary] {
             if self.getting_diff_for.contains(&entry) {
-                let pts = self
-                    .entry(Key::Common)
-                    .map(|entry| entry.pts)
-                    .expect("common entry to exist when getting difference for it");
+                // Bots may know their `qts` before their `pts`. It can't be zero, and any other
+                // made up value would return old messages as if they were new, so in that case
+                // set a limit to have the server only answer with the current `pts` instead.
+                let (pts, pts_total_limit) = match self.entry(Key::Common) {
+                    Some(entry) => (entry.pts, None),
+                    None => (1, Some(1)),
+                };
 
                 let gd = tl::functions::updates::GetDifference {
                     pts,
                     pts_limit: None,
-                    pts_total_limit: None,
+                    pts_total_limit,
                     date: self.date.max(1), // non-zero or the request will fail
                     qts: self
                         .entry(Key::Secondary)

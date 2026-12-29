@@ -934,3 +934,47 @@ fn test_channel_too_long_keeps_known_pts() {
         Some(get_channel_difference(12, 34))
     );
 }
+
+#[test]
+fn test_secondary_gap_without_common_state() {
+    reset_time();
+    let bot_stopped_updates = |qts| {
+        UpdatesLike::Updates(
+            tl::types::UpdateShort {
+                update: bot_stopped(qts),
+                date: 0,
+            }
+            .into(),
+        )
+    };
+    let mut message_boxes = MessageBoxes::new();
+    message_boxes
+        .process_updates(bot_stopped_updates(20))
+        .unwrap();
+    message_boxes
+        .process_updates(bot_stopped_updates(22))
+        .unwrap();
+    advance_time_by(POSSIBLE_GAP_TIMEOUT);
+    message_boxes.check_deadlines();
+
+    assert_eq!(
+        message_boxes.get_difference(),
+        Some(tl::functions::updates::GetDifference {
+            pts_total_limit: Some(1),
+            ..get_difference(1, 1, 20)
+        })
+    );
+
+    // The next gap can be recovered from as usual.
+    message_boxes.apply_difference(tl::types::updates::DifferenceTooLong { pts: 10 }.into());
+    assert_eq!(message_boxes.get_difference(), None);
+    message_boxes
+        .process_updates(bot_stopped_updates(23))
+        .unwrap();
+    advance_time_by(POSSIBLE_GAP_TIMEOUT);
+    message_boxes.check_deadlines();
+    assert_eq!(
+        message_boxes.get_difference(),
+        Some(get_difference(1, 10, 20))
+    );
+}
