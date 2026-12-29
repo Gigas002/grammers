@@ -98,8 +98,9 @@ impl NewPoll {
             poll: poll.into(),
             correct_answers: self.correct_answers,
             attached_media: None,
+            // Both must be present if one is.
+            solution_entities: self.solution.is_some().then(Vec::new),
             solution: self.solution,
-            solution_entities: None,
             solution_media: None,
         }
         .into()
