@@ -16,6 +16,8 @@ mod auth_extended;
 mod bots;
 #[cfg(feature = "bots-extended")]
 mod bots_extended;
+#[cfg(feature = "calls")]
+mod calls;
 mod chats;
 #[allow(clippy::module_inception)]
 mod client;
@@ -65,6 +67,12 @@ pub use auth_extended::{
 pub use bots::{InlineResult, InlineResultIter};
 #[cfg(feature = "bots-extended")]
 pub use bots_extended::{BotCallbackAnswerInfo, BotCommandInfo, extract_bot_commands};
+#[cfg(feature = "calls")]
+pub use calls::{
+    ActiveGroupCall, ActivePhoneCall, CallDiscardReason, CallProtocol, GroupCallDetails,
+    GroupCallInfo, GroupCallJoinOptions, GroupCallParticipantEdit, GroupCallParticipantInfo,
+    GroupCallParticipantsPage, GroupCallRef, GroupCallStreamRtmpUrl, PhoneCallRef, PhoneCallState,
+};
 pub use chats::{ParticipantIter, ParticipantPermissions, ProfilePhotoIter};
 pub(crate) use client::ClientInner;
 pub use client::{Client, ClientConfiguration};
