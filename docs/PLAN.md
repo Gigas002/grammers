@@ -196,7 +196,7 @@ stay there.
 - [x] 2a.9 Signing up (→ 8.3), in feature `auth-extended`; test: from the code to the account.
 - [x] 2a.10 Being online, sensitive content, and when contacts join (→ 8.6), in feature
   `account-settings`; test: requests.
-- [ ] 2a.11 Sponsored messages (→ 14.7), in feature `sponsored`; test: requests, and each answer to
+- [x] 2a.11 Sponsored messages (→ 14.7), in feature `sponsored`; test: requests, and each answer to
   a report.
 - [ ] 2a.12 Downloaded files that are kept, with their size and limits (→ 9.3), in feature
   `file-cache`; test: limits of size, age and number, and files that aren't its own stay.
@@ -371,7 +371,7 @@ is in parentheses, and includes those that are partly there.
 - [ ] 14.4 Premium: features, codes and giveaways
 - [ ] 14.5 Boosts, and affiliate programs
 - [ ] 14.6 Statistics and revenue
-- [ ] 14.7 Sponsored messages
+- [ ] 14.7 Sponsored chats in the search
 
 **15. TON wallet and Passport** (52)
 

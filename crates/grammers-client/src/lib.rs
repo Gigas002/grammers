@@ -119,6 +119,7 @@
 //! - `passkeys`: Enables WebAuthn passkey login and account management (`auth.*Passkey*`, `account.*Passkey*`).
 //! - `calls`: Enables 1:1 VoIP and group/conference call signaling (`phone.*`) without WebRTC/C++ dependencies.
 //! - `stories`: Enables Telegram Stories reading, reacting, publishing, editing, stealth mode, viewer lists, and albums (`stories.*`).
+//! - `sponsored`: Enables sponsored messages in chats, videos and the feed, and reporting them.
 //! - `proxy`: Enables `grammers-mtsender/proxy` feature.
 //! - `scheduler`: Enables `grammers-mtsender/scheduler` priority request scheduler.
 //! - `cdn`: Enables file downloads from Telegram's CDN, with their decryption and verification.

@@ -50,6 +50,8 @@ mod profile;
 mod reactions;
 #[cfg(feature = "scheduling")]
 mod scheduling;
+#[cfg(feature = "sponsored")]
+mod sponsored;
 #[cfg(feature = "stickers")]
 mod stickers;
 #[cfg(feature = "stories")]
@@ -130,6 +132,10 @@ pub use reactions::{
 };
 #[cfg(feature = "scheduling")]
 pub use scheduling::ScheduleTime;
+#[cfg(feature = "sponsored")]
+pub use sponsored::{
+    SponsoredClick, SponsoredMessage, SponsoredMessages, SponsoredReport, SponsoredReportOption,
+};
 #[cfg(feature = "stickers")]
 pub use stickers::{StickerItem, StickerSetContents, StickerSetSelector, StickerSetSummary};
 #[cfg(feature = "stories")]

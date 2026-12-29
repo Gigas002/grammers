@@ -42,12 +42,12 @@ with Telegram's servers.
 | Calls | 30 | 2 | 29 | | 61 |
 | Stories | 17 | 1 | 20 | 1 | 39 |
 | Communities, newsfeed and newer parts of the API | 6 | | 67 | | 73 |
-| Gifts, Stars, Premium, advertisements and statistics | | | 130 | | 130 |
+| Gifts, Stars, Premium, advertisements and statistics | 12 | | 118 | | 130 |
 | TON wallet and Passport | | | 52 | | 52 |
 | Network and proxies | 7 | | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **277** | **9** | **821** | **40** | **1147** |
+| **All** | **289** | **9** | **809** | **40** | **1147** |
 
 ## What has no function
 
@@ -384,7 +384,8 @@ TDLib also does this without being asked, or behind an option:
 | `getAvailableGifts`, `canSendGift`, `sendGift`, `getGiftAuctionState`, `getGiftAuctionAcquiredGifts`, `openGiftAuction`, `closeGiftAuction`, `placeGiftAuctionBid`, `increaseGiftAuctionBid`, `sellGift`, `deleteGift`, `toggleGiftIsSaved`, `setPinnedGifts`, `toggleChatGiftNotifications`, `getGiftUpgradePreview`, `getUpgradedGiftVariants`, `upgradeGift`, `buyGiftUpgrade`, `craftGift`, `transferGift`, `dropGiftOriginalDetails`, `sendResoldGift`, `sendGiftPurchaseOffer`, `processGiftPurchaseOffer`, `sendGiftOnChainPurchaseOffer`, `cancelGiftOnChainPurchaseOffer`, `acceptGiftOnChainPurchaseOffer`, `declineGiftOnChainPurchaseOffer`, `getGiftOnChainPurchaseTransaction`, `getGiftOnChainListingTransaction`, `getGiftOnChainDelistingTransaction`, `getReceivedGifts`, `getReceivedGift`, `getGiftsForCrafting`, `getUpgradedGift`, `getUpgradedGiftValueInfo`, `getGiftMintingUrl`, `mintGift`, `getUpgradedGiftDepositInfo`, `displayUpgradedGift`, `getUpgradedGiftsPromotionalAnimation`, `setGiftResalePrice`, `searchGiftsForResale`, `getGiftCollections`, `createGiftCollection`, `reorderGiftCollections`, `deleteGiftCollection`, `setGiftCollectionName`, `addGiftCollectionGifts`, `removeGiftCollectionGifts`, `reorderGiftCollectionGifts`, `getUpgradedGiftEmojiStatuses`, `getCollectibleItemInfo` | Missing → 14 | |
 | `getPaidMessageRevenue`, `allowUnpaidMessagesFromUser`, `setChatPaidMessageStarCount`, `getStakeDiceState` | Missing → 14 | |
 | `getChatBoostLevelFeatures`, `getChatBoostFeatures`, `getAvailableChatBoostSlots`, `getChatBoostStatus`, `boostChat`, `getChatBoostLink`, `getChatBoostLinkInfo`, `getChatBoosts`, `getUserChatBoosts` | Missing → 14 | |
-| `getChatSponsoredMessages`, `clickChatSponsoredMessage`, `reportChatSponsoredMessage`, `getSearchSponsoredChats`, `viewSponsoredChat`, `openSponsoredChat`, `reportSponsoredChat`, `getVideoMessageAdvertisements`, `viewVideoMessageAdvertisement`, `clickVideoMessageAdvertisement`, `reportVideoMessageAdvertisement`, `getNewsfeedSponsoredMessages`, `viewNewsfeedSponsoredMessage`, `clickNewsfeedSponsoredMessage`, `reportNewsfeedSponsoredMessage`, `toggleHasSponsoredMessagesEnabled` | Missing → 14 | |
+| `getChatSponsoredMessages`, `clickChatSponsoredMessage`, `reportChatSponsoredMessage`, `getVideoMessageAdvertisements`, `viewVideoMessageAdvertisement`, `clickVideoMessageAdvertisement`, `reportVideoMessageAdvertisement`, `getNewsfeedSponsoredMessages`, `viewNewsfeedSponsoredMessage`, `clickNewsfeedSponsoredMessage`, `reportNewsfeedSponsoredMessage`, `toggleHasSponsoredMessagesEnabled` | Covered | `Client::{sponsored_messages, sponsored_messages_in_video, sponsored_messages_in_feed}` to find them, and `Client::{view_sponsored_message, click_sponsored_message, report_sponsored_message, show_sponsored_messages}` for all of them (feature `sponsored`) |
+| `getSearchSponsoredChats`, `viewSponsoredChat`, `openSponsoredChat`, `reportSponsoredChat` | Missing → 14 | |
 | `getChatRevenueStatistics`, `getChatRevenueWithdrawalUrl`, `getChatRevenueTransactions`, `getTonTransactions`, `getStarRevenueStatistics`, `getStarWithdrawalUrl`, `getStarAdAccountUrl`, `getGramRevenueStatistics`, `getGramWithdrawalUrl`, `withdrawGrams` | Missing → 14 | |
 | `getChatStatistics`, `getMessageStatistics`, `getMessagePublicForwards`, `getStoryStatistics`, `getStatisticalGraph`, `getStoryPublicForwards`, `getPollVoteStatistics` | Missing → 14 | |
 | `getPremiumLimit`, `getPremiumFeatures`, `getPremiumStickerExamples`, `getPremiumInfoSticker`, `viewPremiumFeature`, `clickPremiumSubscriptionButton`, `getPremiumState`, `getPremiumGiftPaymentOptions`, `getPremiumGiveawayPaymentOptions`, `checkPremiumGiftCode`, `applyPremiumGiftCode`, `giftPremiumWithStars`, `launchPrepaidGiveaway`, `getGiveawayInfo`, `getStarPaymentOptions`, `getStarGiftPaymentOptions`, `getStarGiveawayPaymentOptions`, `getStarTransactions`, `getStarSubscriptions`, `editStarSubscription`, `editUserStarSubscription`, `reuseStarSubscription`, `setChatAffiliateProgram`, `searchChatAffiliateProgram`, `searchAffiliatePrograms`, `connectAffiliateProgram`, `disconnectAffiliateProgram`, `getConnectedAffiliateProgram`, `getConnectedAffiliatePrograms` | Missing → 14 | |
