@@ -72,13 +72,11 @@ pub enum QrLoginState {
 }
 
 /// Purpose for an email verification flow.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum EmailVerifyPurpose {
-    /// Setting up a login email during sign-in.
-    LoginSetup {
-        phone_number: String,
-        phone_code_hash: String,
-    },
+    /// Adding the email address that Telegram requires before it sends the login code. It does if
+    /// the type in [`LoginToken::raw`] is `SetUpEmailRequired`.
+    LoginSetup(LoginToken),
     /// Changing the account's login email.
     LoginChange,
     /// Telegram Passport email verification.
@@ -88,12 +86,9 @@ pub enum EmailVerifyPurpose {
 impl From<EmailVerifyPurpose> for tl::enums::EmailVerifyPurpose {
     fn from(purpose: EmailVerifyPurpose) -> Self {
         match purpose {
-            EmailVerifyPurpose::LoginSetup {
-                phone_number,
-                phone_code_hash,
-            } => tl::types::EmailVerifyPurposeLoginSetup {
-                phone_number,
-                phone_code_hash,
+            EmailVerifyPurpose::LoginSetup(token) => tl::types::EmailVerifyPurposeLoginSetup {
+                phone_number: token.phone,
+                phone_code_hash: token.raw.phone_code_hash,
             }
             .into(),
             EmailVerifyPurpose::LoginChange => tl::enums::EmailVerifyPurpose::LoginChange,
@@ -121,30 +116,32 @@ impl From<tl::enums::account::SentEmailCode> for SentEmailCodeInfo {
 }
 
 /// Result of verifying an email code.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum EmailVerifyResult {
     /// Email verified without triggering a login code.
     Verified { email: String },
-    /// Email verified during login setup; includes the new `phone_code_hash` if a code was sent.
+    /// Email verified during login setup, which continues with [`Client::sign_in`] and the token of
+    /// the login code that was sent now, if there's one.
     VerifiedLogin {
         email: String,
-        phone_code_hash: Option<String>,
+        token: Option<LoginToken>,
     },
 }
 
-impl From<tl::enums::account::EmailVerified> for EmailVerifyResult {
-    fn from(raw: tl::enums::account::EmailVerified) -> Self {
+impl EmailVerifyResult {
+    /// The phone number is only needed if the purpose was [`EmailVerifyPurpose::LoginSetup`].
+    fn from_raw(raw: tl::enums::account::EmailVerified, phone: String) -> Self {
         match raw {
             tl::enums::account::EmailVerified::Verified(v) => Self::Verified { email: v.email },
             tl::enums::account::EmailVerified::Login(v) => {
-                let phone_code_hash = match v.sent_code {
-                    tl::enums::auth::SentCode::Code(c) => Some(c.phone_code_hash),
+                let token = match v.sent_code {
+                    tl::enums::auth::SentCode::Code(raw) => Some(LoginToken { phone, raw }),
                     tl::enums::auth::SentCode::Success(_)
                     | tl::enums::auth::SentCode::PaymentRequired(_) => None,
                 };
                 Self::VerifiedLogin {
                     email: v.email,
-                    phone_code_hash,
+                    token,
                 }
             }
         }
@@ -314,6 +311,10 @@ impl Client {
         purpose: EmailVerifyPurpose,
         code: &str,
     ) -> Result<EmailVerifyResult, InvocationError> {
+        let phone = match &purpose {
+            EmailVerifyPurpose::LoginSetup(token) => token.phone.clone(),
+            EmailVerifyPurpose::LoginChange | EmailVerifyPurpose::Passport => String::new(),
+        };
         let verified = self
             .invoke(&tl::functions::account::VerifyEmail {
                 purpose: purpose.into(),
@@ -323,7 +324,7 @@ impl Client {
                 .into(),
             })
             .await?;
-        Ok(verified.into())
+        Ok(EmailVerifyResult::from_raw(verified, phone))
     }
 
     /// Query the nearest Telegram datacenter (`help.getNearestDc`).
