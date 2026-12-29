@@ -176,6 +176,9 @@ pub fn encrypt_data_v2(buffer: &mut [u8], auth_key: &AuthKey) -> [u8; 16] {
 
 /// This method is the inverse of `encrypt_data_v2`.
 /// Returns the slice of the input buffer that contains the decrypted plaintext.
+///
+/// The salt, session and message identifiers, sequence number and padding in it have not been
+/// checked.
 pub fn decrypt_data_v2<'b>(
     buffer: &'b mut [u8],
     auth_key: &AuthKey,
@@ -188,7 +191,6 @@ pub fn decrypt_data_v2<'b>(
         return Err(Error::InvalidBuffer);
     }
 
-    // TODO Check salt, session_id and sequence_number
     let key_id = &buffer[..8];
     if auth_key.key_id() != *key_id {
         return Err(Error::AuthKeyMismatch);
