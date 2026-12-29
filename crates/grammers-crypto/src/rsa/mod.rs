@@ -10,13 +10,18 @@
 //!
 //! Not intended as a general implementation of RSA.
 
+use std::fmt;
+
 use crypto_bigint::modular::{FixedMontyForm, FixedMontyParams};
 use crypto_bigint::{Odd, U2048};
 use zeroize::Zeroizing;
 
-use crate::{aes, sha256};
+use crate::{aes, sha1, sha256};
+
+mod pem;
 
 /// RSA public key (2048-bit odd modulus with precomputed Montgomery parameters).
+#[derive(Clone)]
 pub struct Key {
     n: Odd<U2048>,
     params: FixedMontyParams<{ U2048::LIMBS }>,
@@ -35,6 +40,58 @@ impl Key {
             params,
             e,
         })
+    }
+
+    /// Parses a 2048-bit public key in PEM format, like the ones Telegram sends for its CDN.
+    ///
+    /// It can be either an `RSA PUBLIC KEY` (PKCS #1) or a `PUBLIC KEY` (SPKI).
+    pub fn from_pem(pem: &str) -> Option<Self> {
+        let (n, e) = pem::parse(pem)?;
+        // The numbers have a sign, so there's a zero before those with their first bit set.
+        let n = &n[n.iter().position(|&b| b != 0)?..];
+        let e = &e[e.iter().position(|&b| b != 0)?..];
+        // Encrypting would never end with a modulus smaller than the data.
+        if n.len() != 256 || e.len() > 8 {
+            return None;
+        }
+        let n = Odd::new(U2048::from_be_slice(n)).into_option()?;
+        let mut exponent = [0; 256];
+        exponent[256 - e.len()..].copy_from_slice(e);
+        Some(Self {
+            n,
+            params: FixedMontyParams::new(n),
+            e: U2048::from_be_slice(&exponent),
+        })
+    }
+
+    /// The number that servers use to refer to this key.
+    ///
+    /// It's the end of the SHA-1 of the key serialized as `rsa_public_key n:string e:string`.
+    pub fn fingerprint(&self) -> i64 {
+        fn serialize(number: &U2048, out: &mut Vec<u8>) {
+            let bytes = number.to_be_bytes();
+            let bytes = &bytes[bytes.iter().take_while(|&&b| b == 0).count()..];
+            if bytes.len() < 254 {
+                out.push(bytes.len() as u8);
+            } else {
+                out.push(254);
+                out.extend(&bytes.len().to_le_bytes()[..3]);
+            }
+            out.extend(bytes);
+            out.resize(out.len().next_multiple_of(4), 0);
+        }
+
+        let mut key = Vec::with_capacity(4 + 256 + 4);
+        serialize(&self.n.get(), &mut key);
+        serialize(&self.e, &mut key);
+        let [.., a, b, c, d, e, f, g, h] = sha1!(key);
+        i64::from_le_bytes([a, b, c, d, e, f, g, h])
+    }
+}
+
+impl fmt::Debug for Key {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Key({})", self.fingerprint())
     }
 }
 
