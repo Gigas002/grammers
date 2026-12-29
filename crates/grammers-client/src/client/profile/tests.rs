@@ -10,7 +10,9 @@ use grammers_mtsender::InvocationError;
 use grammers_session::types::PeerId;
 use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
 
-use crate::test_server::raw::{channel, from_fields, group, no_flags, notify_settings, text, user};
+use crate::test_server::raw::{
+    channel, from_fields, full_channel, group, no_flags, notify_settings, text, user,
+};
 use crate::test_server::{self, Answer, SELF_ID};
 
 fn full_user(id: i64) -> tl::types::UserFull {
@@ -107,21 +109,9 @@ async fn chats_have_their_full_information() {
             answer_chat(full, vec![group(7)])
         } else {
             tl::functions::channels::GetFullChannel::from_boxed_bytes(request).unwrap();
-            let zeros = 0i32.to_bytes();
-            let mut bots = Vec::<tl::enums::BotInfo>::new().to_bytes();
-            bots.extend(&zeros); // pts
-            let photo = tl::enums::Photo::from(tl::types::PhotoEmpty { id: 0 });
-            let full = from_fields::<tl::types::ChannelFull, _>(&[
-                no_flags(),
-                no_flags(),
-                5i64.to_bytes(),
-                text("about a channel"),
-                zeros.repeat(3),
-                photo.to_bytes(),
-                notify_settings(),
-                bots,
-            ]);
-            answer_chat(full, vec![channel(5), group(7)])
+            let mut full = full_channel(5);
+            full.about = "about a channel".to_owned();
+            answer_chat(full.into(), vec![channel(5), group(7)])
         }
     })
     .await;

@@ -8,6 +8,7 @@
 
 //! Values as Telegram sends them, with nothing but what is required.
 
+use grammers_session::types::PeerId;
 use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
 
 /// A value of type `T` from its required fields, which have to include the flags.
@@ -62,6 +63,55 @@ pub(crate) fn channel(id: i64) -> tl::enums::Chat {
         .into(),
         other => other,
     }
+}
+
+/// A group with many members, of which you are one.
+pub(crate) fn supergroup(id: i64) -> tl::types::Channel {
+    let tl::enums::Chat::Channel(channel) = channel(id) else {
+        unreachable!()
+    };
+    tl::types::Channel {
+        broadcast: false,
+        megagroup: true,
+        ..channel
+    }
+}
+
+/// The full information of a channel or supergroup.
+pub(crate) fn full_channel(id: i64) -> tl::types::ChannelFull {
+    let zeros = 0i32.to_bytes();
+    let mut bots = Vec::<tl::enums::BotInfo>::new().to_bytes();
+    bots.extend(&zeros); // pts
+    let photo = tl::enums::Photo::from(tl::types::PhotoEmpty { id: 0 });
+    let full = from_fields::<tl::types::ChannelFull, _>(&[
+        no_flags(),
+        no_flags(),
+        id.to_bytes(),
+        text(""),
+        zeros.repeat(3), // read and unread messages
+        photo.to_bytes(),
+        notify_settings(),
+        bots,
+    ]);
+    let tl::enums::ChatFull::ChannelFull(full) = full else {
+        unreachable!()
+    };
+    full
+}
+
+pub(crate) fn message(id: i32, peer: PeerId) -> tl::types::Message {
+    let message = from_fields::<tl::types::Message, _>(&[
+        no_flags(),
+        no_flags(),
+        id.to_bytes(),
+        tl::enums::Peer::from(peer).to_bytes(),
+        0i32.to_bytes(), // date
+        text("text"),
+    ]);
+    let tl::enums::Message::Message(message) = message else {
+        unreachable!()
+    };
+    message
 }
 
 pub(crate) fn notify_settings() -> Vec<u8> {

@@ -123,7 +123,8 @@ pub use polls::{NewPoll, NewTodoList, PollVoteEntry, PollVotesPage};
 #[cfg(feature = "reactions")]
 pub use reactions::{
     AvailableReactionInfo, ChatAvailableReactions, MessagePeerReactionInfo, MessageReactionsPage,
-    ReactionKind, merge_chosen_reactions,
+    ReactionChoice, ReactionChoices, ReactionKind, ReactionLists, ReactionsUnavailable,
+    merge_chosen_reactions,
 };
 #[cfg(feature = "scheduling")]
 pub use scheduling::ScheduleTime;

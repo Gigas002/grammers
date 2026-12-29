@@ -30,7 +30,7 @@ with Telegram's servers.
 | Sending and editing messages | 21 | 1 | 10 | | 32 |
 | Reading messages | 25 | 2 | 39 | | 66 |
 | Text | 4 | | 1 | 10 | 15 |
-| Reactions, polls and checklists | 10 | | 15 | | 25 |
+| Reactions, polls and checklists | 11 | | 14 | | 25 |
 | Topics | 10 | | 25 | | 35 |
 | Groups and channels | 31 | | 59 | | 90 |
 | Notifications | 7 | | 8 | | 15 |
@@ -47,7 +47,7 @@ with Telegram's servers.
 | Network and proxies | 7 | | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **269** | **11** | **827** | **40** | **1147** |
+| **All** | **270** | **11** | **826** | **40** | **1147** |
 
 ## What has no function
 
@@ -224,7 +224,8 @@ TDLib also does this without being asked, or behind an option:
 | `getEmojiReaction` | Covered | `Client::available_reactions` |
 | `addMessageReaction`, `removeMessageReaction`, `setMessageReactions` | Covered | `Client::toggle_reaction`, `Client::send_reactions` |
 | `getMessageAddedReactions` | Covered | `Client::message_reactions_list` |
-| `getMessageAvailableReactions`, `clearRecentReactions`, `setDefaultReactionType`, `getSavedMessagesTags`, `setSavedMessagesTagLabel` | Missing → 6 | |
+| `getMessageAvailableReactions` | Covered | `Client::reactions_for`, with the lists of `Client::reaction_lists` (feature `reactions`) |
+| `clearRecentReactions`, `setDefaultReactionType`, `getSavedMessagesTags`, `setSavedMessagesTagLabel` | Missing → 6 | |
 | `deleteAllRecentMessageReactionsFromSender`, `deleteMessageReactionsFromSender`, `reportMessageReactions` | Missing → 7 | |
 | `getChatAvailablePaidMessageReactionSenders`, `addPendingPaidMessageReaction`, `commitPendingPaidMessageReactions`, `removePendingPaidMessageReactions`, `setPaidMessageReactionType` | Missing → 14 | |
 | `setPollAnswer`, `getPollVoters`, `stopPoll` | Covered | `Client::send_vote`, `Client::poll_votes`, `Client::close_poll` |

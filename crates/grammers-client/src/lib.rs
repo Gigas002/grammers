@@ -100,7 +100,7 @@
 //! - `markdown`: Enables CommonMark Markdown to MessageEntity parsing (implies `entities`).
 //! - `html`: Enables HTML to MessageEntity parsing (implies `entities`).
 //! - `auth-extended`: Enables QR login, email verification, login code resend, and nearest-DC discovery.
-//! - `reactions`: Enables reaction discovery, per-emoji toggling, and who-reacted listing.
+//! - `reactions`: Enables the reactions that can be added to a message, per-emoji toggling, and who-reacted listing.
 //! - `stickers`: Enables sticker sets, recent stickers, saved GIFs, and sticker sending.
 //! - `inline-bots`: Enables full inline result classification and extended send options.
 //! - `account-settings`: Enables privacy rules, notification settings, reports, active sessions, web authorizations, and 2FA cloud password settings.

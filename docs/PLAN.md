@@ -189,7 +189,7 @@ stay there.
   orders.
 - [x] 2a.6 Links to messages (→ 6.4), in feature `message-links`; test: every kind of link that
   TDLib makes.
-- [ ] 2a.7 Reactions that can be added to a message (→ 6.6), in feature `reactions`; test: each
+- [x] 2a.7 Reactions that can be added to a message (→ 6.6), in feature `reactions`; test: each
   rule of TDLib.
 - [ ] 2a.8 Deleting a history, and views and reading up to a message (→ 6.1); test: requests for
   each kind of chat.
