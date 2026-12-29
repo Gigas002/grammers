@@ -422,3 +422,87 @@ async fn download_ranges_only_request_what_they_need() {
     }
     assert!(downloaded == contents[4096..]);
 }
+
+/// A file which does not exist yet, and is deleted at the end of the test.
+#[cfg(feature = "fs")]
+struct TempPath(std::path::PathBuf);
+
+#[cfg(feature = "fs")]
+impl TempPath {
+    fn new(name: &str) -> Self {
+        Self(std::env::temp_dir().join(format!("grammers-client-{name}-{}", std::process::id())))
+    }
+}
+
+#[cfg(feature = "fs")]
+impl Drop for TempPath {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(feature = "fs")]
+#[tokio::test]
+async fn download_media_writes_the_entire_file() {
+    // Large enough to be downloaded concurrently, or not.
+    for size in [BIG_FILE_SIZE + 1000, 1000] {
+        let contents = file_contents(size);
+        let file = contents.clone();
+        let client = test_server::client(move |_, request| file_part(&file, request)).await;
+        let path = TempPath::new(&format!("download-{size}"));
+
+        let file = TestFile {
+            size: Some(size),
+            ..Default::default()
+        };
+        client.download_media(&file, &path.0).await.unwrap();
+
+        assert!(std::fs::read(&path.0).unwrap() == contents);
+    }
+}
+
+#[cfg(feature = "fs")]
+#[tokio::test]
+async fn download_media_fails_if_the_file_is_incomplete() {
+    let contents = file_contents(BIG_FILE_SIZE);
+    let client = test_server::client(move |_, request| file_part(&contents, request)).await;
+    let path = TempPath::new("download-incomplete");
+
+    let file = TestFile {
+        size: Some(BIG_FILE_SIZE + 1000),
+        ..Default::default()
+    };
+    let result = client.download_media(&file, &path.0).await;
+
+    let Err(InvocationError::Io(err)) = result else {
+        panic!("unexpected result: {result:?}");
+    };
+    assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+}
+
+#[cfg(all(feature = "fs", feature = "transfers"))]
+#[tokio::test]
+async fn download_resumable_ignores_other_files() {
+    let contents = file_contents(20_000);
+    let file = contents.clone();
+    let client = test_server::client(move |_, request| file_part(&file, request)).await;
+    let path = TempPath::new("download-resumable");
+    let part_path = TempPath(path.0.with_added_extension("part"));
+
+    for (previous, expected) in [
+        (contents[..10_000].to_vec(), &contents),
+        (vec![0; contents.len() + 5000], &contents),
+    ] {
+        std::fs::write(&part_path.0, previous).unwrap();
+        let file = TestFile {
+            size: Some(contents.len()),
+            ..Default::default()
+        };
+        client
+            .download_resumable(&file, &path.0, None, None, None)
+            .await
+            .unwrap();
+        assert!(std::fs::read(&path.0).unwrap() == *expected);
+        assert!(!part_path.0.exists());
+    }
+}

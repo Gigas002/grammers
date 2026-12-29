@@ -11,12 +11,16 @@ use std::future::Future;
 #[cfg(feature = "transfers")]
 use std::pin::Pin;
 use std::sync::Arc;
+#[cfg(feature = "fs")]
+use std::sync::atomic::AtomicI32;
+#[cfg(any(feature = "fs", feature = "transfers"))]
+use std::sync::atomic::Ordering;
 #[cfg(feature = "transfers")]
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64};
 #[cfg(feature = "fs")]
 use std::{io::SeekFrom, path::Path};
 
-use futures_util::stream::{FuturesUnordered, StreamExt as _};
+use futures_util::stream::{self, FuturesUnordered, StreamExt as _};
 use grammers_mtsender::InvocationError;
 use grammers_tl_types as tl;
 use tokio::io::{self, AsyncRead, AsyncReadExt};
@@ -25,7 +29,6 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::{
     fs,
     io::{AsyncSeekExt, AsyncWriteExt},
-    sync::mpsc::unbounded_channel,
 };
 
 use super::Client;
@@ -619,10 +622,19 @@ impl Client {
         on_progress: Option<TransferProgressCallback>,
     ) -> Result<(), InvocationError> {
         let path = path.as_ref();
-        let part_path = std::path::PathBuf::from(format!("{}.part", path.display()));
+        // Not formatted as text, because paths don't have to be valid Unicode.
+        let mut part_path = path.as_os_str().to_owned();
+        part_path.push(".part");
         let existing_len = match fs::metadata(&part_path).await {
-            Ok(meta) => meta.len(),
-            Err(_) => 0,
+            // What's there can't be from this file if it's larger.
+            Ok(meta)
+                if downloadable
+                    .size()
+                    .is_none_or(|size| meta.len() <= size as u64) =>
+            {
+                meta.len()
+            }
+            _ => 0,
         };
         let aligned_offset =
             ((existing_len / MIN_CHUNK_SIZE as u64) * MIN_CHUNK_SIZE as u64) as i64;
@@ -712,8 +724,8 @@ impl Client {
         while let Some(chunk) = download.next().await.map_err(io::Error::other)? {
             file.write_all(&chunk).await?;
         }
-
-        Ok(())
+        // Files are written in the background, and errors are only known after waiting for it.
+        file.flush().await
     }
 
     /// Downloads a `Document` to specified path using multiple connections
@@ -735,57 +747,42 @@ impl Client {
             .await
             .map_err(InvocationError::Io)?;
 
-        // Start workers
-        let (tx, mut rx) = unbounded_channel();
-        let part_index = Arc::new(std::sync::atomic::AtomicI64::new(0));
-        let mut tasks = vec![];
-        for _ in 0..workers {
-            let location = location.clone();
-            let tx = tx.clone();
-            let part_index = part_index.clone();
-            let client = self.clone();
-            let task = tokio::task::spawn(async move {
-                let mut task_dc = dc_id;
-                loop {
-                    let index = part_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let offset = MAX_CHUNK_SIZE as i64 * index;
-                    if offset >= size as i64 {
-                        break;
-                    }
-                    let request = tl::functions::upload::GetFile {
-                        precise: true,
-                        cdn_supported: false,
-                        location: location.clone(),
-                        offset,
-                        limit: MAX_CHUNK_SIZE,
-                    };
-                    let file = client.invoke_in_file_dc(&mut task_dc, &request).await?;
-                    let bytes = extract_file_bytes(file)?;
-                    if tx.send((offset as u64, bytes)).is_err() {
-                        break;
-                    }
-                }
-                Ok::<(), InvocationError>(())
-            });
-            tasks.push(task);
-        }
-        drop(tx);
+        let dc_id = AtomicI32::new(dc_id);
+        let offsets = (0..size).step_by(MAX_CHUNK_SIZE as usize);
+        let mut parts = stream::iter(offsets)
+            .map(async |offset| {
+                let request = tl::functions::upload::GetFile {
+                    precise: true,
+                    cdn_supported: false,
+                    location: location.clone(),
+                    offset: offset as i64,
+                    limit: MAX_CHUNK_SIZE,
+                };
+                let mut part_dc_id = dc_id.load(Ordering::Relaxed);
+                let file = self.invoke_in_file_dc(&mut part_dc_id, &request).await?;
+                dc_id.store(part_dc_id, Ordering::Relaxed);
 
-        // File write loop
+                let bytes = extract_file_bytes(file)?;
+                if bytes.len() < (size - offset).min(MAX_CHUNK_SIZE as usize) {
+                    return Err(InvocationError::Io(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "the file is smaller than expected",
+                    )));
+                }
+                Ok((offset as u64, bytes))
+            })
+            .buffer_unordered(workers);
+
         let mut pos = 0;
-        while let Some((offset, data)) = rx.recv().await {
+        while let Some(part) = parts.next().await {
+            let (offset, data) = part?;
             if offset != pos {
                 file.seek(SeekFrom::Start(offset)).await?;
             }
             file.write_all(&data).await?;
             pos = offset + data.len() as u64;
         }
-
-        // Check if all tasks finished successfully
-        for task in tasks {
-            let res = task.await.map_err(io::Error::other)?;
-            res?;
-        }
+        file.flush().await?;
         Ok(())
     }
 
