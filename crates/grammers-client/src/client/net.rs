@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use grammers_mtsender::{InvocationError, SenderPoolFatHandle};
+use grammers_mtsender::{InvocationError, RpcError, SenderPoolFatHandle};
 use grammers_tl_types as tl;
 use tokio::sync::Mutex;
 
@@ -113,14 +113,50 @@ impl Client {
         self.0.handle.invoke_in_dc(dc_id, request).await
     }
 
-    pub(crate) async fn copy_auth_to_dc(&self, target_dc_id: i32) -> Result<(), InvocationError> {
-        let mut auth_copied_to_dcs = self.0.auth_copied_to_dcs.lock().await;
-        if auth_copied_to_dcs.contains(&target_dc_id) {
-            return Ok(());
+    /// Invokes a request in the datacenter where a file is, which may not know the account yet.
+    ///
+    /// If the file turns out to be in a different one, `dc_id` is changed to it, so that the
+    /// following requests are sent to the right one.
+    pub(crate) async fn invoke_in_file_dc<R: tl::RemoteCall>(
+        &self,
+        dc_id: &mut i32,
+        request: &R,
+    ) -> Result<R::Return, InvocationError> {
+        let mut unauthorized = 0;
+        let mut migrated = false;
+        loop {
+            match self.invoke_in_dc(*dc_id, request).await {
+                // The second time, the authorization had been copied, but is no longer there.
+                Err(InvocationError::Rpc(err))
+                    if err.name == "AUTH_KEY_UNREGISTERED"
+                        && unauthorized < 2
+                        && *dc_id != self.0.session.home_dc_id()? =>
+                {
+                    self.copy_auth_to_dc(*dc_id, unauthorized != 0).await?;
+                    unauthorized += 1;
+                }
+                Err(InvocationError::Rpc(RpcError {
+                    code: 303,
+                    value: Some(new_dc_id),
+                    ..
+                })) if !migrated => {
+                    *dc_id = new_dc_id as i32;
+                    migrated = true;
+                }
+                result => break result,
+            }
         }
+    }
 
-        let home_dc_id = self.0.session.home_dc_id()?;
-        if target_dc_id == home_dc_id {
+    /// Signs in to another datacenter with the account of the home one.
+    ///
+    /// It's only done once per datacenter, unless it has to be done `again`.
+    async fn copy_auth_to_dc(&self, target_dc_id: i32, again: bool) -> Result<(), InvocationError> {
+        let mut auth_copied_to_dcs = self.0.auth_copied_to_dcs.lock().await;
+        if again {
+            auth_copied_to_dcs.retain(|&dc_id| dc_id != target_dc_id);
+        }
+        if auth_copied_to_dcs.contains(&target_dc_id) {
             return Ok(());
         }
 

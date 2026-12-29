@@ -1,7 +1,7 @@
-use grammers_tl_types::{Deserializable, Serializable};
+use grammers_tl_types::{Deserializable, Identifiable, Serializable};
 
 use super::*;
-use crate::test_server::{self, Answer};
+use crate::test_server::{self, Answer, OTHER_DC};
 
 #[test]
 fn cdn_redirect_returns_unsupported_error_instead_of_panicking() {
@@ -163,8 +163,10 @@ async fn download_iter_supports_byte_ranges_progress_cancel_and_max_bytes() {
     assert_eq!(cancel_err.kind(), io::ErrorKind::Interrupted);
 }
 
+#[derive(Default)]
 struct TestFile {
     size: Option<usize>,
+    dc_id: Option<i32>,
 }
 
 impl Downloadable for TestFile {
@@ -182,6 +184,10 @@ impl Downloadable for TestFile {
 
     fn size(&self) -> Option<usize> {
         self.size
+    }
+
+    fn dc_id(&self) -> Option<i32> {
+        self.dc_id
     }
 }
 
@@ -220,6 +226,7 @@ async fn download_continues_after_an_error() {
 
     let mut download = client.iter_download(&TestFile {
         size: Some(contents.len()),
+        ..Default::default()
     });
     let mut downloaded = Vec::new();
     let mut errors = 0;
@@ -233,4 +240,90 @@ async fn download_continues_after_an_error() {
 
     assert_eq!(errors, 1);
     assert!(downloaded == contents, "got {} bytes", downloaded.len());
+}
+
+/// The names of the requests which were made, along with their datacenter.
+type Requests = Arc<std::sync::Mutex<Vec<(i32, &'static str)>>>;
+
+/// A client that can only download from the other datacenter, where it has to sign in first.
+async fn client_of_other_dc(contents: Vec<u8>, signs_in: bool) -> (Client, Requests) {
+    let requests = Requests::default();
+    let log = Arc::clone(&requests);
+    let mut signed_in = false;
+    let client = test_server::client(move |dc_id, request| {
+        let (name, answer) = match u32::from_bytes(request).unwrap() {
+            tl::functions::auth::ExportAuthorization::CONSTRUCTOR_ID => {
+                let auth: tl::enums::auth::ExportedAuthorization =
+                    tl::types::auth::ExportedAuthorization {
+                        id: 1,
+                        bytes: vec![],
+                    }
+                    .into();
+                ("export", Ok(auth.to_bytes()))
+            }
+            tl::functions::auth::ImportAuthorization::CONSTRUCTOR_ID => {
+                signed_in = signs_in;
+                let auth: tl::enums::auth::Authorization =
+                    tl::types::auth::AuthorizationSignUpRequired {
+                        terms_of_service: None,
+                    }
+                    .into();
+                ("import", Ok(auth.to_bytes()))
+            }
+            _ if dc_id != OTHER_DC => ("get", Err((303, "FILE_MIGRATE_4"))),
+            _ if !signed_in => ("get", Err((401, "AUTH_KEY_UNREGISTERED"))),
+            _ => ("get", file_part(&contents, request)),
+        };
+        log.lock().unwrap().push((dc_id, name));
+        answer
+    })
+    .await;
+    (client, requests)
+}
+
+#[tokio::test]
+async fn download_signs_in_to_the_datacenter_of_the_file() {
+    let contents = file_contents(MAX_CHUNK_SIZE as usize + 1000);
+    let (client, requests) = client_of_other_dc(contents.clone(), true).await;
+
+    let mut download = client.iter_download(&TestFile::default());
+    let mut downloaded = Vec::new();
+    while let Some(chunk) = download.next().await.unwrap() {
+        downloaded.extend(chunk);
+    }
+
+    assert!(downloaded == contents, "got {} bytes", downloaded.len());
+    assert_eq!(
+        *requests.lock().unwrap(),
+        [
+            (test_server::HOME_DC, "get"),
+            (OTHER_DC, "get"),
+            (test_server::HOME_DC, "export"),
+            (OTHER_DC, "import"),
+            (OTHER_DC, "get"),
+            (OTHER_DC, "get"), // the second chunk is asked to the right one from the start
+        ]
+    );
+}
+
+#[tokio::test]
+async fn download_fails_if_the_account_is_not_authorized() {
+    // In the home datacenter, there's nowhere to get the authorization from.
+    let client = test_server::client(|_, _| Err((401, "AUTH_KEY_UNREGISTERED"))).await;
+    let result = client.iter_download(&TestFile::default()).next().await;
+    assert!(result.unwrap_err().is("AUTH_KEY_UNREGISTERED"));
+
+    // In others, getting it may not help.
+    let (client, requests) = client_of_other_dc(vec![], false).await;
+    let file = TestFile {
+        dc_id: Some(OTHER_DC),
+        ..Default::default()
+    };
+    let result = client.iter_download(&file).next().await;
+    assert!(result.unwrap_err().is("AUTH_KEY_UNREGISTERED"));
+    let requests = requests.lock().unwrap();
+    assert_eq!(
+        requests.iter().filter(|(_, name)| *name == "get").count(),
+        3
+    );
 }

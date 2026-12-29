@@ -34,7 +34,6 @@ use crate::utils::generate_random_id;
 
 pub const MIN_CHUNK_SIZE: i32 = 4 * 1024;
 pub const MAX_CHUNK_SIZE: i32 = 512 * 1024;
-const FILE_MIGRATE_ERROR: i32 = 303;
 const BIG_FILE_SIZE: usize = 10 * 1024 * 1024;
 const WORKER_COUNT: usize = 4;
 
@@ -419,68 +418,45 @@ impl DownloadIter {
         let mut dc = self
             .dc_id
             .map_or_else(|| self.client.0.session.home_dc_id(), Ok)?;
+        let result = self.client.invoke_in_file_dc(&mut dc, &request).await;
         #[cfg(feature = "transfers")]
-        let mut refreshed_file_ref = false;
+        let result = match (result, self.file_ref_refresher.as_ref()) {
+            (Err(InvocationError::Rpc(err)), Some(refresher))
+                if is_file_reference_error(&err.name) =>
+            {
+                request.location = refresher().await?;
+                self.check_cancel()?;
+                self.client.invoke_in_file_dc(&mut dc, &request).await
+            }
+            (result, _) => result,
+        };
+        let file = result?;
+        self.dc_id = Some(dc);
 
-        loop {
-            #[cfg(feature = "transfers")]
-            self.check_cancel()?;
+        let bytes = match file {
+            #[cfg(feature = "cdn")]
+            tl::enums::upload::File::CdnRedirect(redirect) if request.cdn_supported => {
+                self.client
+                    .download_cdn_chunk(dc, &redirect, request.offset, request.limit)
+                    .await?
+            }
+            other => extract_file_bytes(other)?,
+        };
 
-            break match self.client.invoke_in_dc(dc, &request).await {
-                Ok(file) => {
-                    let bytes_res = match file {
-                        #[cfg(feature = "cdn")]
-                        tl::enums::upload::File::CdnRedirect(redirect) if request.cdn_supported => {
-                            self.client
-                                .download_cdn_chunk(dc, &redirect, request.offset, request.limit)
-                                .await
-                        }
-                        other => extract_file_bytes(other),
-                    };
-                    match bytes_res {
-                        Ok(bytes) => {
-                            let done = bytes.len() < request.limit as usize
-                                || self.size.is_some_and(|size| {
-                                    request.offset as usize + bytes.len() >= size
-                                });
+        let done = bytes.len() < request.limit as usize
+            || self
+                .size
+                .is_some_and(|size| request.offset as usize + bytes.len() >= size);
 
-                            #[cfg(feature = "transfers")]
-                            let bytes = self.apply_range_and_limits(request.offset, bytes)?;
-                            #[cfg(not(feature = "transfers"))]
-                            let bytes = Some(bytes).filter(|bytes| !bytes.is_empty());
+        #[cfg(feature = "transfers")]
+        let bytes = self.apply_range_and_limits(request.offset, bytes)?;
+        #[cfg(not(feature = "transfers"))]
+        let bytes = Some(bytes).filter(|bytes| !bytes.is_empty());
 
-                            self.done |= done;
-                            request.offset += i64::from(request.limit);
-                            self.variant = DownloadIterVariant::Request(request);
-                            Ok(bytes)
-                        }
-                        Err(e) => Err(e),
-                    }
-                }
-                Err(InvocationError::Rpc(err)) if &err.name == "AUTH_KEY_UNREGISTERED" => {
-                    match self.client.copy_auth_to_dc(dc).await {
-                        Ok(_) => continue,
-                        Err(e) => Err(e),
-                    }
-                }
-                Err(InvocationError::Rpc(err)) if err.code == FILE_MIGRATE_ERROR => {
-                    dc = err.value.unwrap() as _;
-                    continue;
-                }
-                #[cfg(feature = "transfers")]
-                Err(InvocationError::Rpc(err))
-                    if is_file_reference_error(&err.name) && !refreshed_file_ref =>
-                {
-                    if let Some(refresher) = self.file_ref_refresher.as_ref() {
-                        refreshed_file_ref = true;
-                        request.location = refresher().await?;
-                        continue;
-                    }
-                    Err(InvocationError::Rpc(err))
-                }
-                Err(e) => Err(e),
-            };
-        }
+        self.done |= done;
+        request.offset += i64::from(request.limit);
+        self.variant = DownloadIterVariant::Request(request);
+        Ok(bytes)
     }
 }
 
@@ -754,55 +730,24 @@ impl Client {
             let part_index = part_index.clone();
             let client = self.clone();
             let task = tokio::task::spawn(async move {
-                let mut retry_offset = None;
                 let mut task_dc = dc_id;
                 loop {
-                    // Calculate file offset
-                    let offset: i64 = {
-                        if let Some(offset) = retry_offset {
-                            retry_offset = None;
-                            offset
-                        } else {
-                            let i = part_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            MAX_CHUNK_SIZE as i64 * i
-                        }
-                    };
+                    let index = part_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let offset = MAX_CHUNK_SIZE as i64 * index;
                     if offset >= size as i64 {
                         break;
                     }
-                    // Fetch from telegram
-                    let request = &tl::functions::upload::GetFile {
+                    let request = tl::functions::upload::GetFile {
                         precise: true,
                         cdn_supported: false,
                         location: location.clone(),
                         offset,
                         limit: MAX_CHUNK_SIZE,
                     };
-                    match client.invoke_in_dc(task_dc, request).await {
-                        Ok(file) => {
-                            let bytes = extract_file_bytes(file)?;
-                            if tx.send((offset as u64, bytes)).is_err() {
-                                return Ok(());
-                            }
-                        }
-                        Err(InvocationError::Rpc(err)) if &err.name == "AUTH_KEY_UNREGISTERED" => {
-                            match client.copy_auth_to_dc(task_dc).await {
-                                Ok(_) => {
-                                    retry_offset = Some(offset);
-                                    continue;
-                                }
-                                Err(e) => return Err(e),
-                            }
-                        }
-                        Err(InvocationError::Rpc(err)) => {
-                            if err.code == FILE_MIGRATE_ERROR {
-                                task_dc = err.value.unwrap() as _;
-                                retry_offset = Some(offset);
-                                continue;
-                            }
-                            return Err(InvocationError::Rpc(err));
-                        }
-                        Err(e) => return Err(e),
+                    let file = client.invoke_in_file_dc(&mut task_dc, &request).await?;
+                    let bytes = extract_file_bytes(file)?;
+                    if tx.send((offset as u64, bytes)).is_err() {
+                        break;
                     }
                 }
                 Ok::<(), InvocationError>(())
