@@ -110,6 +110,11 @@
 //! - `polls`: Enables polls, quizzes, voting, and Layer 238 collaborative to-do lists.
 //! - `bots-extended`: Enables `/start` deep links, bot command extraction, and callback button answers.
 //! - `peer-admin`: Enables group/channel creation, administration, invite links, join requests, and admin log.
+//! - `translate`: Enables message/text translation (`messages.translateText`, `messages.togglePeerTranslations`).
+//! - `transcribe`: Enables voice/video-note audio transcription (`messages.transcribeAudio`, `messages.transcribeAudioFile`, `messages.rateTranscribedAudio`).
+//! - `passkeys`: Enables WebAuthn passkey login and account management (`auth.*Passkey*`, `account.*Passkey*`).
+//! - `calls`: Enables 1:1 VoIP and group/conference call signaling (`phone.*`) without WebRTC/C++ dependencies.
+//! - `stories`: Enables Telegram Stories reading, reacting, publishing, editing, stealth mode, viewer lists, and albums (`stories.*`).
 //! - `proxy`: Enables `grammers-mtsender/proxy` feature.
 //! - `scheduler`: Enables `grammers-mtsender/scheduler` priority request scheduler.
 //! - `cdn`: Enables MTProto S6 CDN file download decryption and SHA-256 verification.
