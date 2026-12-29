@@ -18,6 +18,21 @@ use tokio::net::TcpStream;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_INFORMATIONAL: usize = 4;
 
+/// The opposite of [`percent_decode`].
+pub(crate) fn percent_encode(input: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
 pub(crate) fn percent_decode(input: &str) -> io::Result<String> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

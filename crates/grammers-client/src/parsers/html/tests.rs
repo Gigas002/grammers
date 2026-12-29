@@ -398,3 +398,33 @@ fn html_malformed_inputs_never_panic() {
         ]
     );
 }
+
+#[test]
+fn generated_html_is_escaped() {
+    let text = "1 < 2 & \"<script>\"";
+    let entities = [
+        tl::types::MessageEntityTextUrl {
+            offset: 0,
+            length: 1,
+            url: "https://example.com/?a=1&copy=2\"><script>".to_owned(),
+        }
+        .into(),
+        tl::types::MessageEntityPre {
+            offset: 4,
+            length: 1,
+            language: "\"<b>".to_owned(),
+        }
+        .into(),
+    ];
+    let html = generate_html_message(text, &entities);
+    assert_eq!(
+        html,
+        "<a href=\"https://example.com/?a=1&amp;copy=2&quot;&gt;&lt;script&gt;\">1</a> &lt; \
+        <pre><code class=\"language-&quot;&lt;b&gt;\">2</code></pre> &amp; \
+        &quot;&lt;script&gt;&quot;"
+    );
+    assert_eq!(
+        parse_html_message(&html),
+        (text.to_owned(), entities.to_vec())
+    );
+}

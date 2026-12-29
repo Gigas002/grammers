@@ -8,6 +8,7 @@
 
 use grammers_session::types::{PeerId, PeerRef};
 use grammers_tl_types as tl;
+use tracing::warn;
 
 use super::{Peer, PeerMap};
 use crate::Client;
@@ -31,12 +32,13 @@ pub struct Dialog {
 }
 
 impl Dialog {
+    /// Returns `None` if there's no information about the peer.
     pub(crate) fn new(
         client: &Client,
         dialog: tl::enums::Dialog,
         messages: &mut Vec<tl::enums::Message>,
         peers: PeerMap,
-    ) -> Self {
+    ) -> Option<Self> {
         // TODO helper utils (ext trait?) to extract data from dialogs or messages
         let peer_id = match dialog {
             tl::enums::Dialog::Dialog(ref dialog) => dialog.peer.clone().into(),
@@ -46,31 +48,31 @@ impl Dialog {
             }
         };
 
-        let peer = peers
-            .get(peer_id)
-            .expect("dialogs use an unknown peer")
-            .clone();
+        let Some(peer) = peers.get(peer_id).cloned() else {
+            warn!(?peer_id, "skipping dialog with an unknown peer");
+            return None;
+        };
 
         let message = messages
             .iter()
             .position(|m| peer_from_message(m).is_some_and(|p| PeerId::from(p) == peer_id))
             .map(|i| messages.swap_remove(i));
 
-        Self {
+        Some(Self {
             last_message: message.map(|m| {
                 Message::from_raw(
                     client,
                     m,
                     Some(PeerRef {
                         id: peer.id(),
-                        auth: peer.auth().unwrap(),
+                        auth: peer.auth().unwrap_or_default(),
                     }),
                     peers.handle(),
                 )
             }),
             peer,
             raw: dialog,
-        }
+        })
     }
 
     /// The [`Self::peer`]'s identifier.
@@ -82,7 +84,7 @@ impl Dialog {
     pub fn peer_ref(&self) -> PeerRef {
         PeerRef {
             id: self.peer.id(),
-            auth: self.peer.auth().unwrap(),
+            auth: self.peer.auth().unwrap_or_default(),
         }
     }
 

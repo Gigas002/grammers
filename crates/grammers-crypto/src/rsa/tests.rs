@@ -32,3 +32,86 @@ fn key_new_rejects_invalid_and_production_key_vector_matches() {
     assert_eq!(out.len(), 256);
     assert_eq!(out, encrypt_hashed(b"hello mtproto", &prod_key, &random));
 }
+
+/// Telegram's production key, in the format of its documentation.
+const PRODUCTION_PEM: &str = "\
+-----BEGIN RSA PUBLIC KEY-----
+MIIBCgKCAQEA6LszBcC1LGzyr992NzE0ieY+BSaOW622Aa9Bd4ZHLl+TuFQ4lo4g
+5nKaMBwK/BIb9xUfg0Q29/2mgIR6Zr9krM7HjuIcCzFvDtr+L0GQjae9H0pRB2OO
+62cECs5HKhT5DZ98K33vmWiLowc621dQuwKWSQKjWf50XYFw42h21P2KXUGyp2y/
++aEyZ+uVgLLQbRA1dEjSDZ2iGRy12Mk5gpYc397aYp438fsJoHIgJ2lgMv5h7WY9
+t6N/byY9Nw9p21Og3AoXSL2q/2IJ1WRUhebgAdGVMlV1fkuOQoEzR7EdpqtQD9Cs
+5+bfo3Nhmcyvk5ftB0WkJ9z6bNZ7yxrP8wIDAQAB
+-----END RSA PUBLIC KEY-----
+";
+
+const PKCS1_PEM: &str = "\
+-----BEGIN RSA PUBLIC KEY-----
+MIIBCgKCAQEAzeFcQCp6DkDyKdM6t36hojo6ZKyHWimLcVzINfFlqkK34ZE47CX2
+hN51wKu9OLc3MWIbzM/lc1HfJ5t1EkAYbHbrewrouf4RcCmvNwCh6EXTl3ed88Ei
+MdanOBMD9sQQ5c5b7L+l+5dgQ8TaY06MYP8zJaBz20AHAKw1dCLUOowea59XpBof
+l3y4Jb4wGYs0zItNRAYiVYXkT2/iNfoWMRf4cLOnvH35UH5T66zsmvy9oB6JejNQ
+jviNFowoGVbMFzvXCaLXK7iwxMt7ZcX4CiTST6y5w/EJlp3n45/sqbpmmTD4uyDo
+QVJlMMN6PSFzfm0cT1ourZ4Hf+6uIH5bqwIDAQAB
+-----END RSA PUBLIC KEY-----
+";
+
+/// The same key as [`PKCS1_PEM`].
+const SPKI_PEM: &str = "\
+-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzeFcQCp6DkDyKdM6t36h
+ojo6ZKyHWimLcVzINfFlqkK34ZE47CX2hN51wKu9OLc3MWIbzM/lc1HfJ5t1EkAY
+bHbrewrouf4RcCmvNwCh6EXTl3ed88EiMdanOBMD9sQQ5c5b7L+l+5dgQ8TaY06M
+YP8zJaBz20AHAKw1dCLUOowea59XpBofl3y4Jb4wGYs0zItNRAYiVYXkT2/iNfoW
+MRf4cLOnvH35UH5T66zsmvy9oB6JejNQjviNFowoGVbMFzvXCaLXK7iwxMt7ZcX4
+CiTST6y5w/EJlp3n45/sqbpmmTD4uyDoQVJlMMN6PSFzfm0cT1ourZ4Hf+6uIH5b
+qwIDAQAB
+-----END PUBLIC KEY-----
+";
+
+#[test]
+fn pem_keys_are_parsed_in_both_formats() {
+    assert_eq!(
+        Key::from_pem(PRODUCTION_PEM).unwrap().fingerprint(),
+        -3414540481677951611
+    );
+
+    let pkcs1 = Key::from_pem(PKCS1_PEM).unwrap();
+    let spki = Key::from_pem(SPKI_PEM).unwrap();
+    assert_eq!(pkcs1.n, spki.n);
+    assert_eq!(pkcs1.e, U2048::from_u32(65537));
+    assert_eq!(pkcs1.e, spki.e);
+
+    // Without line breaks, as in JSON or after removing them.
+    let line = PKCS1_PEM.replace('\n', "");
+    assert_eq!(Key::from_pem(&line).unwrap().n, pkcs1.n);
+}
+
+#[test]
+fn invalid_pem_keys_are_rejected() {
+    const SMALL: &str = "-----BEGIN RSA PUBLIC KEY-----\
+        MIGJAoGBAMEXM3l3nS5CCv9KG9NJJFFNf82GaPlUX2au6lBzEeR335pcyTI6YuUi\
+        2UIotrFWPaeL+M8H+/NXn5PVZrQj+lJ+apOAbL70RVcoSLM8OXmpqDoauPo/DAUu\
+        b3kYWERonDNn6qzLLxUQ7s6/yg1iE2sg0kP9FlCSbc2O9QIh6FT1AgMBAAE=\
+        -----END RSA PUBLIC KEY-----";
+    for pem in ["", "-----BEGIN RSA PUBLIC KEY-----", "key", SMALL] {
+        assert!(Key::from_pem(pem).is_none(), "{pem}");
+    }
+    // The labels are for different contents.
+    assert!(Key::from_pem(&PKCS1_PEM.replace("RSA PUBLIC", "PUBLIC")).is_none());
+    assert!(Key::from_pem(&SPKI_PEM.replace("PUBLIC", "RSA PUBLIC")).is_none());
+
+    // The network decides what's in them, so anything has to be handled.
+    for pem in [PKCS1_PEM, SPKI_PEM] {
+        let begin = pem.find('\n').unwrap() + 1;
+        let end = pem.rfind("-----END").unwrap();
+        for cut in begin..end - 4 {
+            assert!(Key::from_pem(&format!("{}{}", &pem[..cut], &pem[end..])).is_none());
+        }
+        for at in begin..end {
+            for other in ["A", "/", "\u{e9}", "-"] {
+                let _ = Key::from_pem(&format!("{}{other}{}", &pem[..at], &pem[at + 1..]));
+            }
+        }
+    }
+}

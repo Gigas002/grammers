@@ -30,14 +30,20 @@ rules.
 - `grammers-session`:
   - `sqlite-storage` *(default)* — SQLite session storage via `rusqlite` (system `libsqlite3`, WAL mode, Unix `0600` permissions)
   - `turso-storage` — experimental pure-Rust SQLite-compatible storage via `turso`
+  - `encrypted-storage` — encrypts the keys and access hashes in the file of the session
   - `serde` — `Serialize`/`Deserialize` on session data types
 - `grammers-mtsender`:
   - `os-info`, `locate-locale` *(default)* — optional host OS/locale detection (disable for minimal/Android builds)
-  - `proxy` — SOCKS5, HTTP `CONNECT` (with Basic auth), and MTProto proxy (`mtproto://`, `mtproxy://`, `tg://proxy`)
+  - `proxy` — SOCKS5, HTTP `CONNECT` (with Basic auth), and MTProto proxy (`mtproto://`, `mtproxy://`, `tg://proxy`),
+    with any kind of secret, including the ones to imitate TLS
 - `grammers-client`:
   - `fs`, `mime-guess` *(default)* — file helpers and MIME guessing
   - `proxy` — enables `grammers-mtsender/proxy`
   - `markdown`, `html`, `parse_invite_link` — optional parsers
+  - the rest are listed in the documentation of the crate
+
+What TDLib can do and grammers can't yet is in [docs/PARITY.md](docs/PARITY.md), and the order in
+which it's planned in [docs/PLAN.md](docs/PLAN.md).
 
 ## Development & quality gates
 

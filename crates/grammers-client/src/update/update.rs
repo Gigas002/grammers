@@ -109,11 +109,22 @@ impl Update {
                     state,
                 })
             }
-            tl::enums::Update::EditChannelMessage(raw) => Self::MessageEdited(Message {
-                msg: crate::message::Message::from_raw(client, raw.message.clone(), None, peers),
-                raw: update,
-                state,
-            }),
+            tl::enums::Update::EditChannelMessage(raw) => {
+                if utils::peer_from_message(&raw.message).is_none() {
+                    return Self::Raw(Raw { raw: update, state });
+                }
+
+                Self::MessageEdited(Message {
+                    msg: crate::message::Message::from_raw(
+                        client,
+                        raw.message.clone(),
+                        None,
+                        peers,
+                    ),
+                    raw: update,
+                    state,
+                })
+            }
 
             // MessageDeleted
             tl::enums::Update::DeleteMessages(_) => {

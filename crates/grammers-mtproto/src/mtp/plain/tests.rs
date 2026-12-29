@@ -20,3 +20,16 @@ fn ensure_only_one_push_allowed() {
     assert!(mtp.push(&mut buffer, REQUEST).is_some());
     assert!(mtp.push(&mut buffer, REQUEST).is_none());
 }
+
+// Adding the header to the length overflowed, which panics in debug builds.
+#[test]
+fn rejects_the_largest_message_length() {
+    let mut payload = 0i64.to_le_bytes().to_vec();
+    payload.extend_from_slice(&1i64.to_le_bytes());
+    payload.extend_from_slice(&i32::MAX.to_le_bytes());
+    payload.extend_from_slice(&[0; 40]);
+    assert!(matches!(
+        Plain::new().deserialize(&mut payload),
+        Err(DeserializeError::TooLongMessageLength { max_length: 40, .. })
+    ));
+}

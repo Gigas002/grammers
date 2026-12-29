@@ -32,3 +32,53 @@ fn dialog_folder_roundtrips_regular_and_chatlist() {
         None
     );
 }
+
+#[test]
+fn renaming_a_folder_keeps_everything_else() {
+    let title: tl::enums::TextWithEntities = tl::types::TextWithEntities {
+        text: "Work".into(),
+        entities: vec![
+            tl::types::MessageEntityCustomEmoji {
+                offset: 0,
+                length: 4,
+                document_id: 1,
+            }
+            .into(),
+        ],
+    }
+    .into();
+    let chatlist: tl::enums::DialogFilter = tl::types::DialogFilterChatlist {
+        has_my_invites: true,
+        title_noanimate: true,
+        id: 5,
+        title: title.clone(),
+        emoticon: None,
+        color: None,
+        pinned_peers: vec![],
+        include_peers: vec![],
+    }
+    .into();
+    let regular: tl::enums::DialogFilter = tl::types::DialogFilter {
+        contacts: false,
+        non_contacts: false,
+        groups: false,
+        broadcasts: false,
+        bots: false,
+        exclude_muted: false,
+        exclude_read: false,
+        exclude_archived: false,
+        title_noanimate: true,
+        id: 6,
+        title,
+        emoticon: None,
+        color: None,
+        pinned_peers: vec![],
+        include_peers: vec![],
+        exclude_peers: vec![],
+    }
+    .into();
+    for raw in [chatlist, regular] {
+        let folder = DialogFolder::from_raw(raw.clone()).unwrap();
+        assert_eq!(folder.into_raw(), raw);
+    }
+}

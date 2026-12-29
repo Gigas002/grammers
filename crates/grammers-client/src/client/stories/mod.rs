@@ -351,7 +351,9 @@ impl NewStory {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StoryEdit {
     pub media: Option<tl::enums::InputMedia>,
+    /// Replaces both the caption and its entities.
     pub caption: Option<String>,
+    /// The entities of the new `caption`, ignored without one.
     pub entities: Option<Vec<tl::enums::MessageEntity>>,
     pub privacy_rules: Option<Vec<tl::enums::InputPrivacyRule>>,
 }
@@ -390,6 +392,27 @@ pub(crate) fn build_send_story_request(
     }
 }
 
+pub(crate) fn build_edit_story_request(
+    peer: PeerRef,
+    id: i32,
+    edit: StoryEdit,
+) -> tl::functions::stories::EditStory {
+    tl::functions::stories::EditStory {
+        peer: peer.into(),
+        id,
+        media: edit.media,
+        media_areas: None,
+        // Both must be present if one is.
+        entities: edit
+            .caption
+            .is_some()
+            .then(|| edit.entities.unwrap_or_default()),
+        caption: edit.caption,
+        privacy_rules: edit.privacy_rules,
+        music: None,
+    }
+}
+
 impl Client {
     /// Query how many more stories can currently be posted to `peer` (`stories.canSendStory`).
     pub async fn can_send_story(&self, peer: impl Into<PeerRef>) -> Result<i32, InvocationError> {
@@ -419,17 +442,8 @@ impl Client {
         id: i32,
         edit: StoryEdit,
     ) -> Result<tl::enums::Updates, InvocationError> {
-        self.invoke(&tl::functions::stories::EditStory {
-            peer: peer.into().into(),
-            id,
-            media: edit.media,
-            media_areas: None,
-            caption: edit.caption,
-            entities: edit.entities,
-            privacy_rules: edit.privacy_rules,
-            music: None,
-        })
-        .await
+        self.invoke(&build_edit_story_request(peer.into(), id, edit))
+            .await
     }
 
     /// Delete one or more stories by ID (`stories.deleteStories`).

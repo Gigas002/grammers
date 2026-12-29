@@ -47,7 +47,7 @@ flowchart TD
 | `grammers-crypto` |  |  |  |
 | `grammers-mtproto` | `grammers-crypto`, `grammers-tl-types` |  |  |
 | `grammers-session` | `grammers-crypto`, `grammers-tl-types` |  | `rusqlite`, `turso` |
-| `grammers-mtsender` | `grammers-mtproto`, `grammers-session`, `grammers-tl-types` |  | `tokio-socks` |
+| `grammers-mtsender` | `grammers-mtproto`, `grammers-session`, `grammers-tl-types` | `grammers-crypto` | `tokio-socks` |
 | `grammers-client` | `grammers-crypto`, `grammers-mtsender`, `grammers-session`, `grammers-tl-types` |  |  |
 <!-- crates:end -->
 

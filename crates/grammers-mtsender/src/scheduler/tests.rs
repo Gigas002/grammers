@@ -299,3 +299,31 @@ async fn interactive_lane_preempts_queued_media_and_background_lanes() {
         vec!["holder", "interactive", "media", "background"]
     );
 }
+
+// The slot was given to a waiter with a message, and lost if the waiter was cancelled before it
+// could read it. After `max_in_flight` of these, no request was ever sent again.
+#[test]
+fn cancelled_waiter_gives_back_its_slot() {
+    fn poll<T>(future: Pin<&mut impl Future<Output = T>>) -> std::task::Poll<T> {
+        let waker = std::task::Waker::noop();
+        future.poll(&mut std::task::Context::from_waker(waker))
+    }
+
+    let gate = Arc::new(PriorityGate::new(1));
+    let mut first = std::pin::pin!(gate.acquire(RequestLane::Media));
+    let std::task::Poll::Ready(permit) = poll(first.as_mut()) else {
+        panic!("the gate should be free");
+    };
+    let mut cancelled = Box::pin(gate.acquire(RequestLane::Interactive));
+    let mut waiting = std::pin::pin!(gate.acquire(RequestLane::Media));
+    assert!(poll(cancelled.as_mut()).is_pending());
+    assert!(poll(waiting.as_mut()).is_pending());
+
+    drop(permit);
+    drop(cancelled);
+    let std::task::Poll::Ready(permit) = poll(waiting.as_mut()) else {
+        panic!("the slot was lost");
+    };
+    drop(permit);
+    assert_eq!(gate.state.lock().unwrap().in_flight, 0);
+}

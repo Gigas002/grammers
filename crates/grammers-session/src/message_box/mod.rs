@@ -297,7 +297,8 @@ impl MessageBoxes {
         self.reset_deadline(
             key,
             timeout
-                .map(|t| Instant::now() + Duration::from_secs(t as _))
+                // Not zero or less, which would be asking for the difference without a pause.
+                .map(|t| Instant::now() + Duration::from_secs(t.max(1) as _))
                 .unwrap_or_else(next_updates_deadline),
         );
     }
@@ -471,12 +472,9 @@ impl MessageBoxes {
                 // Can skip this one early since no processing can be done for the entry.
                 let key = Key::Channel(u.channel_id);
                 if let Some(pts) = u.pts {
-                    self.set_entry(LiveEntry {
-                        key,
-                        pts,
-                        deadline,
-                        possible_gap: None,
-                    });
+                    // This is the newest state. If there is an older one, it has to be kept, as
+                    // it's where the difference must start from.
+                    self.try_set_channel_state(u.channel_id, pts);
                 }
                 self.try_begin_get_diff(key);
                 continue;
@@ -600,15 +598,18 @@ impl MessageBoxes {
     pub fn get_difference(&self) -> Option<tl::functions::updates::GetDifference> {
         for entry in [Key::Common, Key::Secondary] {
             if self.getting_diff_for.contains(&entry) {
-                let pts = self
-                    .entry(Key::Common)
-                    .map(|entry| entry.pts)
-                    .expect("common entry to exist when getting difference for it");
+                // Bots may know their `qts` before their `pts`. It can't be zero, and any other
+                // made up value would return old messages as if they were new, so in that case
+                // set a limit to have the server only answer with the current `pts` instead.
+                let (pts, pts_total_limit) = match self.entry(Key::Common) {
+                    Some(entry) => (entry.pts, None),
+                    None => (1, Some(1)),
+                };
 
                 let gd = tl::functions::updates::GetDifference {
                     pts,
                     pts_limit: None,
-                    pts_total_limit: None,
+                    pts_total_limit,
                     date: self.date.max(1), // non-zero or the request will fail
                     qts: self
                         .entry(Key::Secondary)
@@ -710,6 +711,12 @@ impl MessageBoxes {
         self.seq = state.seq;
         self.set_pts(Key::Common, state.pts);
         self.set_pts(Key::Secondary, state.qts);
+
+        // The difference has the updates of both, even if only one of them had a gap. All of them
+        // must be applied, and not be ignored as already handled because of the new state.
+        self.try_begin_get_diff(Key::Common);
+        self.try_begin_get_diff(Key::Secondary);
+
         let mk_state = |message_box| State {
             date: state.date,
             seq: state.seq,
@@ -821,6 +828,7 @@ impl MessageBoxes {
         trace!(channel_id, ?difference, "applying channel difference");
 
         self.update_entry(key, |entry| entry.possible_gap = None);
+        let local_pts = self.entry(key).map(|entry| entry.pts).unwrap_or(NO_PTS);
 
         let tl::types::updates::ChannelDifference {
             r#final,
@@ -831,17 +839,7 @@ impl MessageBoxes {
             chats,
             users,
             topics: _,
-        } = adaptor::adapt_channel_difference(difference);
-
-        if r#final {
-            debug!(
-                "handling channel {} difference; no longer getting diff",
-                channel_id
-            );
-            self.try_end_get_diff(key);
-        } else {
-            debug!("handling channel {} difference", channel_id);
-        }
+        } = adaptor::adapt_channel_difference(difference, local_pts);
 
         self.set_pts(key, pts);
         let us = UpdatesLike::Updates(tl::enums::Updates::Updates(tl::types::Updates {
@@ -854,6 +852,18 @@ impl MessageBoxes {
         let (mut result_updates, users, chats) = self
             .process_updates(us)
             .expect("gap is detected while applying channel difference");
+
+        // Only once the updates are processed. All of them have a `pts` that is not newer than the
+        // one of the difference, so otherwise they would be ignored as already handled.
+        if r#final {
+            debug!(
+                "handling channel {} difference; no longer getting diff",
+                channel_id
+            );
+            self.try_end_get_diff(key);
+        } else {
+            debug!("handling channel {} difference", channel_id);
+        }
 
         result_updates.extend(new_messages.into_iter().map(|message| {
             (

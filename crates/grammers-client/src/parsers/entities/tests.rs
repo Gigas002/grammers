@@ -197,3 +197,12 @@ fn parse_telegram_markdown_escapes_and_unclosed_never_panic() {
     assert_eq!(text, "**not bold** **unclosed [broken](url");
     assert!(entities.is_empty());
 }
+
+#[test]
+fn deeply_nested_entities_do_not_overflow_the_stack() {
+    let levels = 20_000;
+    let input = format!("{}a{}", "[".repeat(levels), "](b)".repeat(levels));
+    let (text, entities) = parse_telegram_markdown(&input);
+    assert_eq!(entities.len(), MAX_NESTING);
+    assert!(text.contains("[a](b)"));
+}

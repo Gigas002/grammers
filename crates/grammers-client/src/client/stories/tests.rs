@@ -7,11 +7,11 @@
 // except according to those terms.
 
 use grammers_session::types::{PeerAuth, PeerId, PeerRef};
-use grammers_tl_types as tl;
+use grammers_tl_types::{self as tl, Deserializable, Serializable};
 
 use super::{
-    AllStoriesResponse, NewStory, StoriesPage, StoryEntry, StoryViewerInfo,
-    build_send_story_request,
+    AllStoriesResponse, NewStory, StoriesPage, StoryEdit, StoryEntry, StoryViewerInfo,
+    build_edit_story_request, build_send_story_request,
 };
 
 #[test]
@@ -175,4 +175,40 @@ fn new_story_builder_defaults_privacy_and_sets_flags() {
         req.privacy_rules,
         vec![tl::enums::InputPrivacyRule::InputPrivacyValueAllowAll]
     );
+}
+
+#[test]
+fn story_edits_have_both_caption_and_entities_or_none() {
+    let peer = PeerRef {
+        id: PeerId::user(12).expect("valid user"),
+        auth: PeerAuth::from_hash(0),
+    };
+    let entities = vec![
+        tl::types::MessageEntityBold {
+            offset: 0,
+            length: 1,
+        }
+        .into(),
+    ];
+    for (caption, entities) in [
+        (Some("sunset".to_owned()), None),
+        (Some("sunset".to_owned()), Some(entities.clone())),
+        (None, Some(entities)),
+        (None, None),
+    ] {
+        let req = build_edit_story_request(
+            peer,
+            3,
+            StoryEdit {
+                caption: caption.clone(),
+                entities,
+                ..Default::default()
+            },
+        );
+        assert_eq!(req.caption, caption);
+        assert_eq!(
+            tl::functions::stories::EditStory::from_boxed_bytes(&req.to_bytes()).as_ref(),
+            Ok(&req)
+        );
+    }
 }

@@ -8,14 +8,13 @@
 
 use std::fmt;
 
-use grammers_crypto::two_factor_auth::{calculate_2fa, check_p_and_g};
-use grammers_mtsender::InvocationError;
+use grammers_crypto::two_factor_auth::{calculate_2fa, check_p_and_g, generate_a};
+use grammers_mtsender::{InvocationError, RpcError};
 use grammers_session::types::{PeerInfo, UpdateState, UpdatesState};
 use grammers_tl_types as tl;
 
 use super::Client;
 use crate::peer::User;
-use crate::utils;
 
 /// The error type which is returned when signing in fails.
 #[derive(Debug)]
@@ -55,9 +54,20 @@ impl fmt::Display for SignInError {
 impl std::error::Error for SignInError {}
 
 /// Login token needed to continue the login process after sending the code.
+#[derive(Clone, PartialEq)]
 pub struct LoginToken {
     pub(crate) phone: String,
-    pub(crate) phone_code_hash: String,
+    /// How the code was sent, its length, and how the next one can be requested.
+    ///
+    /// The code is sent by email if the type is `EmailCode`. With `SetUpEmailRequired` there is no
+    /// code yet, because an email address has to be added first.
+    pub raw: tl::types::auth::SentCode,
+}
+
+impl fmt::Debug for LoginToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoginToken").finish_non_exhaustive()
+    }
 }
 
 /// Password token needed to complete a 2FA login.
@@ -76,6 +86,44 @@ impl PasswordToken {
     pub fn hint(&self) -> Option<&str> {
         self.password.hint.as_deref()
     }
+}
+
+/// Proves that the password is known without having to send it.
+fn prove_password(
+    info: &tl::types::account::Password,
+    password: &[u8],
+) -> Result<tl::enums::InputCheckPasswordSrp, InvocationError> {
+    use tl::enums::PasswordKdfAlgo as Algo;
+
+    let algo = match &info.current_algo {
+        Some(Algo::Sha256Sha256Pbkdf2Hmacsha512iter100000Sha256ModPow(algo)) => algo,
+        Some(Algo::Unknown) => {
+            return Err(InvocationError::Dropped(
+                "the password uses an algorithm that is not supported",
+            ));
+        }
+        None => return Err(InvocationError::Dropped("the account has no password")),
+    };
+    let invalid = InvocationError::Dropped("invalid password parameters");
+    let (Some(srp_id), Some(g_b)) = (info.srp_id, info.srp_b.clone()) else {
+        return Err(invalid);
+    };
+    if !check_p_and_g(&algo.p, &algo.g) {
+        return Err(invalid);
+    }
+
+    let a = generate_a().to_vec();
+    let Some((m1, g_a)) =
+        calculate_2fa(&algo.salt1, &algo.salt2, &algo.p, &algo.g, g_b, a, password)
+    else {
+        return Err(invalid);
+    };
+    Ok(tl::types::InputCheckPasswordSrp {
+        srp_id,
+        a: g_a.to_vec(),
+        m1: m1.to_vec(),
+    }
+    .into())
 }
 
 /// Method implementations related with the authentication of the user into the API.
@@ -110,6 +158,30 @@ impl Client {
         }
     }
 
+    /// Invokes a request which may only be answered by the datacenter of the account, and makes it
+    /// the home one if it isn't.
+    async fn invoke_in_account_dc<R: tl::RemoteCall>(
+        &self,
+        request: &R,
+    ) -> Result<R::Return, InvocationError> {
+        match self.invoke(request).await {
+            Err(InvocationError::Rpc(RpcError {
+                code: 303,
+                value: Some(new_dc_id),
+                ..
+            })) => {
+                let old_dc_id = self.0.session.home_dc_id()?;
+                // Disconnect from current DC to cull the now-unused connection.
+                // This also gives a chance for the new home DC to export its authorization
+                // if there's a need to connect back to the old DC after having logged in.
+                self.0.handle.disconnect_from_dc(old_dc_id);
+                self.0.session.set_home_dc_id(new_dc_id as i32).await?;
+                self.invoke(request).await
+            }
+            result => result,
+        }
+    }
+
     pub(crate) async fn complete_login(
         &self,
         auth: tl::types::auth::Authorization,
@@ -119,13 +191,13 @@ impl Client {
         let update_state = self.invoke(&tl::functions::updates::GetState {}).await.ok();
 
         let user = User::from_raw(self, auth.user);
-        let auth = user.to_ref().await?.unwrap().auth;
+        let auth = user.to_ref().await?.map(|peer| peer.auth);
 
         self.0
             .session
             .cache_peer(PeerInfo::User {
                 id: user.id().bare_id_unchecked(),
-                auth: Some(auth),
+                auth,
                 bot: Some(user.is_bot()),
                 is_self: Some(true),
             })
@@ -190,25 +262,10 @@ impl Client {
             bot_auth_token: token.to_string(),
         };
 
-        let result = match self.invoke(&request).await {
-            Ok(x) => x,
-            Err(InvocationError::Rpc(err)) if err.code == 303 => {
-                let old_dc_id = self.0.session.home_dc_id()?;
-                let new_dc_id = err.value.unwrap() as i32;
-                // Disconnect from current DC to cull the now-unused connection.
-                // This also gives a chance for the new home DC to export its authorization
-                // if there's a need to connect back to the old DC after having logged in.
-                self.0.handle.disconnect_from_dc(old_dc_id);
-                self.0.session.set_home_dc_id(new_dc_id).await?;
-                self.invoke(&request).await?
-            }
-            Err(e) => return Err(e),
-        };
-
-        match result {
+        match self.invoke_in_account_dc(&request).await? {
             tl::enums::auth::Authorization::Authorization(x) => self.complete_login(x).await,
             tl::enums::auth::Authorization::SignUpRequired(_) => {
-                panic!("API returned SignUpRequired even though we're logging in as a bot");
+                Err(InvocationError::Dropped("bots can't sign up"))
             }
         }
     }
@@ -264,39 +321,29 @@ impl Client {
 
         use tl::enums::auth::SentCode as SC;
 
-        let sent_code: tl::types::auth::SentCode = match self.invoke(&request).await {
-            Ok(x) => match x {
-                SC::Code(code) => code,
-                SC::Success(_) => panic!("should not have logged in yet"),
-                SC::PaymentRequired(_) => unimplemented!(),
-            },
-            Err(InvocationError::Rpc(err)) if err.code == 303 => {
-                let old_dc_id = self.0.session.home_dc_id()?;
-                let new_dc_id = err.value.unwrap() as i32;
-                // Disconnect from current DC to cull the now-unused connection.
-                // This also gives a chance for the new home DC to export its authorization
-                // if there's a need to connect back to the old DC after having logged in.
-                self.0.handle.disconnect_from_dc(old_dc_id);
-                self.0.session.set_home_dc_id(new_dc_id).await?;
-                match self.invoke(&request).await? {
-                    SC::Code(code) => code,
-                    SC::Success(_) => panic!("should not have logged in yet"),
-                    SC::PaymentRequired(_) => unimplemented!(),
-                }
+        let sent_code = match self.invoke_in_account_dc(&request).await? {
+            SC::Code(code) => code,
+            SC::Success(_) => {
+                return Err(InvocationError::Dropped("the account is already logged in"));
             }
-            Err(e) => return Err(e),
+            SC::PaymentRequired(_) => {
+                return Err(InvocationError::Dropped(
+                    "a payment in an official application is required to receive the code",
+                ));
+            }
         };
 
         Ok(LoginToken {
             phone: phone.to_string(),
-            phone_code_hash: sent_code.phone_code_hash,
+            raw: sent_code,
         })
     }
 
     /// Signs in to the user account.
     ///
     /// You must call [`Client::request_login_code`] before using this method in order to obtain
-    /// necessary login token, and also have asked the user for the login code.
+    /// necessary login token, and also have asked the user for the login code. The code may have been
+    /// sent by email: [`LoginToken::raw`] says where to look for it.
     ///
     /// It is recommended to save the session on successful login. Some session storages will do this
     /// automatically. If saving fails, it is recommended to [`Client::sign_out`]. If the session is never
@@ -337,12 +384,21 @@ impl Client {
     /// # }
     /// ```
     pub async fn sign_in(&self, token: &LoginToken, code: &str) -> Result<User, SignInError> {
+        let code = code.to_string();
+        // Codes sent by email are only valid as such.
+        let (phone_code, email_verification) = match &token.raw.r#type {
+            tl::enums::auth::SentCodeType::EmailCode(_) => {
+                (None, Some(tl::types::EmailVerificationCode { code }.into()))
+            }
+            _ => (Some(code), None),
+        };
+
         match self
             .invoke(&tl::functions::auth::SignIn {
                 phone_number: token.phone.clone(),
-                phone_code_hash: token.phone_code_hash.clone(),
-                phone_code: Some(code.to_string()),
-                email_verification: None,
+                phone_code_hash: token.raw.phone_code_hash.clone(),
+                phone_code,
+                email_verification,
             })
             .await
         {
@@ -359,7 +415,13 @@ impl Client {
                     Err(e) => Err(SignInError::Other(e)),
                 }
             }
-            Err(err) if err.is("PHONE_CODE_*") => Err(SignInError::InvalidCode),
+            Err(err)
+                if err.is("PHONE_CODE_*")
+                    || err.is("*CODE_INVALID")
+                    || err.is("EMAIL_VERIFY_EXPIRED") =>
+            {
+                Err(SignInError::InvalidCode)
+            }
             Err(error) => Err(SignInError::Other(error)),
         }
     }
@@ -419,47 +481,35 @@ impl Client {
         password: impl AsRef<[u8]>,
     ) -> Result<User, SignInError> {
         let mut password_info = password_token.password;
-        let current_algo = password_info.current_algo.clone().unwrap();
-        let mut params = utils::extract_password_parameters(&current_algo);
-
-        // Telegram sent us incorrect parameters, trying to get them again
-        if !check_p_and_g(params.2, params.3) {
-            password_info = self
-                .get_password_information()
-                .await
-                .map_err(SignInError::Other)?
-                .password;
-            params =
-                utils::extract_password_parameters(password_info.current_algo.as_ref().unwrap());
-            if !check_p_and_g(params.2, params.3) {
-                panic!("Failed to get correct password information from Telegram")
+        let srp = match prove_password(&password_info, password.as_ref()) {
+            Ok(srp) => srp,
+            // Telegram sent us incorrect parameters, trying to get them again
+            Err(_) => {
+                password_info = self
+                    .get_password_information()
+                    .await
+                    .map_err(SignInError::Other)?
+                    .password;
+                prove_password(&password_info, password.as_ref()).map_err(SignInError::Other)?
             }
-        }
-
-        let (salt1, salt2, p, g) = params;
-
-        let g_b = password_info.srp_b.clone().unwrap();
-        let a = password_info.secure_random.clone();
-
-        let (m1, g_a) = calculate_2fa(salt1, salt2, p, g, g_b, a, password);
-
-        let check_password = tl::functions::auth::CheckPassword {
-            password: tl::enums::InputCheckPasswordSrp::Srp(tl::types::InputCheckPasswordSrp {
-                srp_id: password_info.srp_id.unwrap(),
-                a: g_a.to_vec(),
-                m1: m1.to_vec(),
-            }),
         };
+        let check_password = tl::functions::auth::CheckPassword { password: srp };
 
         match self.invoke(&check_password).await {
             Ok(tl::enums::auth::Authorization::Authorization(x)) => {
                 self.complete_login(x).await.map_err(SignInError::Other)
             }
-            Ok(tl::enums::auth::Authorization::SignUpRequired(_x)) => panic!("Unexpected result"),
+            Ok(tl::enums::auth::Authorization::SignUpRequired(_)) => {
+                Err(SignInError::SignUpRequired)
+            }
             Err(err) if err.is("PASSWORD_HASH_INVALID") => {
-                Err(SignInError::InvalidPassword(PasswordToken {
-                    password: password_info,
-                }))
+                // The parameters can only be used once.
+                let token = self.get_password_information().await;
+                Err(SignInError::InvalidPassword(token.unwrap_or(
+                    PasswordToken {
+                        password: password_info,
+                    },
+                )))
             }
             Err(error) => Err(SignInError::Other(error)),
         }

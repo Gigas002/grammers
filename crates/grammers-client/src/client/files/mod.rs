@@ -8,17 +8,20 @@
 
 #[cfg(feature = "transfers")]
 use std::future::Future;
-use std::mem;
 #[cfg(feature = "transfers")]
 use std::pin::Pin;
 use std::sync::Arc;
+#[cfg(feature = "fs")]
+use std::sync::Mutex;
 #[cfg(feature = "transfers")]
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(feature = "fs")]
 use std::{io::SeekFrom, path::Path};
 
+#[cfg(feature = "fs")]
+use futures_util::stream;
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
-use grammers_mtsender::InvocationError;
+use grammers_mtsender::{FileConnection, InvocationError};
 use grammers_tl_types as tl;
 use tokio::io::{self, AsyncRead, AsyncReadExt};
 use tokio::sync::Mutex as AsyncMutex;
@@ -26,8 +29,10 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio::{
     fs,
     io::{AsyncSeekExt, AsyncWriteExt},
-    sync::mpsc::unbounded_channel,
 };
+
+#[cfg(feature = "cdn")]
+mod cdn;
 
 use super::Client;
 use crate::media::{Downloadable, Uploaded};
@@ -35,9 +40,13 @@ use crate::utils::generate_random_id;
 
 pub const MIN_CHUNK_SIZE: i32 = 4 * 1024;
 pub const MAX_CHUNK_SIZE: i32 = 512 * 1024;
-const FILE_MIGRATE_ERROR: i32 = 303;
+/// A request to download can't cross a multiple of this size.
+const DOWNLOAD_BLOCK_SIZE: i64 = 1024 * 1024;
 const BIG_FILE_SIZE: usize = 10 * 1024 * 1024;
-const WORKER_COUNT: usize = 4;
+/// How many parts of a large file are transferred at the same time, at least.
+const MIN_WORKER_COUNT: usize = 4;
+/// The server waits less if it has the next request of a connection already.
+const WORKERS_PER_CONNECTION: usize = 2;
 
 /// Shared cancellation token for resumable downloads and uploads (`transfers` feature).
 #[cfg(feature = "transfers")]
@@ -105,6 +114,10 @@ pub(crate) fn is_file_reference_error(name: &str) -> bool {
     name.starts_with("FILE_REFERENCE_") || name == "FILEREF_UPGRADE_NEEDED"
 }
 
+fn worker_count(connections: usize) -> usize {
+    (connections * WORKERS_PER_CONNECTION).max(MIN_WORKER_COUNT)
+}
+
 fn extract_file_bytes(file: tl::enums::upload::File) -> Result<Vec<u8>, InvocationError> {
     match file {
         tl::enums::upload::File::File(f) => Ok(f.bytes),
@@ -115,67 +128,6 @@ fn extract_file_bytes(file: tl::enums::upload::File) -> Result<Vec<u8>, Invocati
     }
 }
 
-#[cfg(feature = "cdn")]
-fn tl_file_hashes_to_cdn(
-    hashes: &[tl::enums::FileHash],
-) -> Result<Vec<grammers_crypto::cdn::CdnFileHash>, InvocationError> {
-    hashes
-        .iter()
-        .map(|h| {
-            let tl::enums::FileHash::Hash(h) = h;
-            let hash: [u8; 32] = h.hash.as_slice().try_into().map_err(|_| {
-                InvocationError::Io(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    grammers_crypto::cdn::CdnError::InvalidHashLength(h.hash.len()),
-                ))
-            })?;
-            Ok(grammers_crypto::cdn::CdnFileHash {
-                offset: h.offset,
-                limit: h.limit,
-                hash,
-            })
-        })
-        .collect()
-}
-
-#[cfg(feature = "cdn")]
-fn hashes_cover_range(
-    offset: i64,
-    len: usize,
-    hashes: &[grammers_crypto::cdn::CdnFileHash],
-) -> bool {
-    let Some(end) = offset.checked_add(len as i64) else {
-        return false;
-    };
-    let mut cursor = offset;
-    while cursor < end {
-        let Some(entry) = hashes.iter().find(|h| h.limit > 0 && h.offset == cursor) else {
-            return false;
-        };
-        cursor += i64::from(entry.limit);
-    }
-    true
-}
-
-#[cfg(feature = "cdn")]
-pub(crate) fn decrypt_and_verify_tl_cdn_chunk(
-    redirect: &tl::types::upload::FileCdnRedirect,
-    offset: i64,
-    mut bytes: Vec<u8>,
-    file_hashes: &[tl::enums::FileHash],
-) -> Result<Vec<u8>, InvocationError> {
-    let hashes = tl_file_hashes_to_cdn(file_hashes)?;
-    grammers_crypto::cdn::decrypt_and_verify_cdn_chunk(
-        &redirect.encryption_key,
-        &redirect.encryption_iv,
-        offset,
-        &mut bytes,
-        &hashes,
-    )
-    .map_err(|err| InvocationError::Io(io::Error::new(io::ErrorKind::InvalidData, err)))?;
-    Ok(bytes)
-}
-
 /// Iterator returned by [`Client::iter_download`].
 pub struct DownloadIter {
     client: Client,
@@ -183,6 +135,10 @@ pub struct DownloadIter {
     size: Option<usize>,
     variant: DownloadIterVariant,
     dc_id: Option<i32>,
+    connection: FileConnection,
+    /// Set after being redirected to the CDN, so that it's only done once.
+    #[cfg(feature = "cdn")]
+    cdn_file: Option<cdn::CdnFile>,
     #[cfg(feature = "transfers")]
     range_start: Option<i64>,
     #[cfg(feature = "transfers")]
@@ -203,7 +159,6 @@ enum DownloadIterVariant {
     Request(tl::functions::upload::GetFile),
     PreDownloaded(Vec<u8>),
     PreFailed(io::Error),
-    Empty,
 }
 
 impl DownloadIter {
@@ -232,8 +187,12 @@ impl DownloadIter {
         self
     }
 
-    /// Enables or disables SHA-256 verified CDN downloads (`upload.File::CdnRedirect`).
-    /// Requires the opt-in `cdn` Cargo feature. Defaults to `false`.
+    /// Enables or disables downloads from Telegram's CDN, which has the popular files of large
+    /// public channels. Requires the opt-in `cdn` Cargo feature. Defaults to `false`.
+    ///
+    /// Its servers are run by third parties, so the files are encrypted and their hashes verified,
+    /// but they can still see the address that the connection comes from. They aren't told who the
+    /// user is.
     #[cfg(feature = "cdn")]
     pub fn cdn_supported(mut self, enabled: bool) -> Self {
         if let DownloadIterVariant::Request(request) = &mut self.variant {
@@ -392,6 +351,120 @@ impl DownloadIter {
         }
     }
 
+    /// Asks for a part of the file, which may be the answer or in the CDN.
+    async fn get_file(
+        &mut self,
+        request: &mut tl::functions::upload::GetFile,
+    ) -> Result<tl::enums::upload::File, InvocationError> {
+        let mut dc = self
+            .dc_id
+            .map_or_else(|| self.client.0.session.home_dc_id(), Ok)?;
+        let result = self
+            .client
+            .invoke_in_file_dc(&mut dc, self.connection, request)
+            .await;
+        #[cfg(feature = "transfers")]
+        let result = match (result, self.file_ref_refresher.as_ref()) {
+            (Err(InvocationError::Rpc(err)), Some(refresher))
+                if is_file_reference_error(&err.name) =>
+            {
+                request.location = refresher().await?;
+                self.check_cancel()?;
+                self.client
+                    .invoke_in_file_dc(&mut dc, self.connection, request)
+                    .await
+            }
+            (result, _) => result,
+        };
+        let file = result?;
+        self.dc_id = Some(dc);
+        Ok(file)
+    }
+
+    /// Downloads a part of the file.
+    #[cfg(not(feature = "cdn"))]
+    async fn fetch(
+        &mut self,
+        request: &mut tl::functions::upload::GetFile,
+    ) -> Result<Vec<u8>, InvocationError> {
+        extract_file_bytes(self.get_file(request).await?)
+    }
+
+    /// Downloads a part of the file, from the CDN if it's there.
+    #[cfg(feature = "cdn")]
+    async fn fetch(
+        &mut self,
+        request: &mut tl::functions::upload::GetFile,
+    ) -> Result<Vec<u8>, InvocationError> {
+        if let Some(bytes) = self.fetch_from_cdn(request).await? {
+            return Ok(bytes);
+        }
+        match self.get_file(request).await? {
+            tl::enums::upload::File::CdnRedirect(redirect) if request.cdn_supported => {
+                self.cdn_file = Some(cdn::CdnFile::new(redirect, self.connection)?);
+            }
+            file => return extract_file_bytes(file),
+        }
+        if let Some(bytes) = self.fetch_from_cdn(request).await? {
+            return Ok(bytes);
+        }
+
+        // It was just redirected there, so doing it again wouldn't help.
+        request.cdn_supported = false;
+        let file = self.get_file(request).await;
+        request.cdn_supported = true;
+        extract_file_bytes(file?)
+    }
+
+    #[cfg(feature = "cdn")]
+    async fn fetch_from_cdn(
+        &mut self,
+        request: &tl::functions::upload::GetFile,
+    ) -> Result<Option<Vec<u8>>, InvocationError> {
+        let (Some(file), Some(file_dc)) = (&mut self.cdn_file, self.dc_id) else {
+            return Ok(None);
+        };
+        let bytes = self
+            .client
+            .download_from_cdn(file, file_dc, request.offset, request.limit)
+            .await?;
+        match (&bytes, self.size) {
+            (None, _) => self.cdn_file = None,
+            (Some(bytes), Some(size)) => {
+                let remaining = (size as u64).saturating_sub(request.offset as u64);
+                if (bytes.len() as u64) < remaining.min(request.limit as u64) {
+                    return Err(InvocationError::Io(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "the file in the CDN is smaller than expected",
+                    )));
+                }
+            }
+            (Some(_), None) => {}
+        }
+        Ok(bytes)
+    }
+
+    /// Downloads the part that starts at the offset, of a file that has all of the size.
+    #[cfg(feature = "fs")]
+    async fn part(&mut self, offset: usize, size: usize) -> Result<Vec<u8>, InvocationError> {
+        let mut request = match &self.variant {
+            DownloadIterVariant::Request(request) => request.clone(),
+            _ => return Err(io::Error::other("media not downloadable").into()),
+        };
+        request.precise = true;
+        request.offset = offset as i64;
+        request.limit = MAX_CHUNK_SIZE;
+
+        let bytes = self.fetch(&mut request).await?;
+        if bytes.len() < (size - offset).min(MAX_CHUNK_SIZE as usize) {
+            return Err(InvocationError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the file is smaller than expected",
+            )));
+        }
+        Ok(bytes)
+    }
+
     /// Fetch and return the next chunk.
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>, InvocationError> {
         if self.done {
@@ -400,173 +473,57 @@ impl DownloadIter {
         #[cfg(feature = "transfers")]
         self.check_cancel()?;
 
-        let variant = mem::replace(&mut self.variant, DownloadIterVariant::Empty);
-
-        let mut request = match variant {
-            DownloadIterVariant::Request(r) => r,
+        // The variant is not changed until the chunk is ready to be returned. Otherwise, after an
+        // error or if this future is dropped, it would seem that the file ends here.
+        let mut request = match &self.variant {
+            DownloadIterVariant::Request(request) => request.clone(),
             DownloadIterVariant::PreDownloaded(data) => {
-                self.done = true;
+                let data = data.clone();
                 #[cfg(feature = "transfers")]
-                {
-                    return self.apply_range_and_limits(0, data);
-                }
+                let data = self.apply_range_and_limits(0, data)?;
                 #[cfg(not(feature = "transfers"))]
-                return Ok(Some(data));
+                let data = Some(data);
+                self.done = true;
+                return Ok(data);
             }
             DownloadIterVariant::PreFailed(error) => {
-                return Err(InvocationError::Io(error));
+                return Err(io::Error::new(error.kind(), error.to_string()).into());
             }
-            DownloadIterVariant::Empty => return Ok(None),
         };
 
-        let mut dc = self
-            .dc_id
-            .map_or_else(|| self.client.0.session.home_dc_id(), Ok)?;
+        let chunk_size = i64::from(request.limit);
+        let limit = chunk_size.min(DOWNLOAD_BLOCK_SIZE - request.offset % DOWNLOAD_BLOCK_SIZE);
         #[cfg(feature = "transfers")]
-        let mut refreshed_file_ref = false;
+        let limit = self.range_end.map_or(limit, |range_end| {
+            // Nothing past the end of the range is needed.
+            let remaining = (range_end - request.offset) as u64;
+            limit.min(remaining.next_multiple_of(MIN_CHUNK_SIZE as u64) as i64)
+        });
+        request.limit = limit as i32;
+        // Without it, only divisors of the block size are allowed.
+        request.precise |= DOWNLOAD_BLOCK_SIZE % limit != 0 || request.offset % limit != 0;
 
-        loop {
-            #[cfg(feature = "transfers")]
-            self.check_cancel()?;
+        let bytes = self.fetch(&mut request).await?;
+        let done = bytes.len() < request.limit as usize
+            || self
+                .size
+                .is_some_and(|size| request.offset as usize + bytes.len() >= size);
 
-            break match self.client.invoke_in_dc(dc, &request).await {
-                Ok(file) => {
-                    let bytes_res = match file {
-                        #[cfg(feature = "cdn")]
-                        tl::enums::upload::File::CdnRedirect(redirect) if request.cdn_supported => {
-                            self.client
-                                .download_cdn_chunk(dc, &redirect, request.offset, request.limit)
-                                .await
-                        }
-                        other => extract_file_bytes(other),
-                    };
-                    match bytes_res {
-                        Ok(bytes) => {
-                            let chunk_offset = request.offset;
-                            let reached_known_size = self
-                                .size
-                                .is_some_and(|size| request.offset as usize + bytes.len() >= size);
+        #[cfg(feature = "transfers")]
+        let bytes = self.apply_range_and_limits(request.offset, bytes)?;
+        #[cfg(not(feature = "transfers"))]
+        let bytes = Some(bytes).filter(|bytes| !bytes.is_empty());
 
-                            if reached_known_size || bytes.len() < request.limit as usize {
-                                self.done = true;
-                                if bytes.is_empty() {
-                                    break Ok(None);
-                                }
-                            }
-
-                            request.offset += request.limit as i64;
-                            self.variant = DownloadIterVariant::Request(request);
-
-                            #[cfg(feature = "transfers")]
-                            {
-                                self.apply_range_and_limits(chunk_offset, bytes)
-                            }
-                            #[cfg(not(feature = "transfers"))]
-                            {
-                                let _ = chunk_offset;
-                                Ok(Some(bytes))
-                            }
-                        }
-                        Err(e) => Err(e),
-                    }
-                }
-                Err(InvocationError::Rpc(err)) if &err.name == "AUTH_KEY_UNREGISTERED" => {
-                    match self.client.copy_auth_to_dc(dc).await {
-                        Ok(_) => continue,
-                        Err(e) => Err(e),
-                    }
-                }
-                Err(InvocationError::Rpc(err)) if err.code == FILE_MIGRATE_ERROR => {
-                    dc = err.value.unwrap() as _;
-                    continue;
-                }
-                #[cfg(feature = "transfers")]
-                Err(InvocationError::Rpc(err))
-                    if is_file_reference_error(&err.name) && !refreshed_file_ref =>
-                {
-                    if let Some(refresher) = self.file_ref_refresher.as_ref() {
-                        refreshed_file_ref = true;
-                        request.location = refresher().await?;
-                        continue;
-                    }
-                    Err(InvocationError::Rpc(err))
-                }
-                Err(e) => Err(e),
-            };
-        }
+        self.done |= done;
+        request.offset += limit;
+        request.limit = chunk_size as i32;
+        self.variant = DownloadIterVariant::Request(request);
+        Ok(bytes)
     }
 }
 
 /// Method implementations related to uploading or downloading files.
 impl Client {
-    /// Fetches CDN RSA public keys from Telegram (`help.getCdnConfig`).
-    #[cfg(feature = "cdn")]
-    pub async fn fetch_cdn_config(&self) -> Result<tl::types::CdnConfig, InvocationError> {
-        let tl::enums::CdnConfig::Config(cfg) =
-            self.invoke(&tl::functions::help::GetCdnConfig {}).await?;
-        Ok(cfg)
-    }
-
-    #[cfg(feature = "cdn")]
-    async fn download_cdn_chunk(
-        &self,
-        main_dc: i32,
-        redirect: &tl::types::upload::FileCdnRedirect,
-        offset: i64,
-        limit: i32,
-    ) -> Result<Vec<u8>, InvocationError> {
-        let mut hashes = redirect.file_hashes.clone();
-        let mut reuploaded = false;
-        let bytes = loop {
-            let cdn_resp = self
-                .invoke_in_dc(
-                    redirect.dc_id,
-                    &tl::functions::upload::GetCdnFile {
-                        file_token: redirect.file_token.clone(),
-                        offset,
-                        limit,
-                    },
-                )
-                .await?;
-            match cdn_resp {
-                tl::enums::upload::CdnFile::File(file) => break file.bytes,
-                tl::enums::upload::CdnFile::ReuploadNeeded(reupload) => {
-                    if reuploaded {
-                        return Err(InvocationError::Io(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "CDN server repeatedly requested reupload",
-                        )));
-                    }
-                    reuploaded = true;
-                    hashes = self
-                        .invoke_in_dc(
-                            main_dc,
-                            &tl::functions::upload::ReuploadCdnFile {
-                                file_token: redirect.file_token.clone(),
-                                request_token: reupload.request_token,
-                            },
-                        )
-                        .await?;
-                }
-            }
-        };
-
-        let parsed_hashes = tl_file_hashes_to_cdn(&hashes)?;
-        if !hashes_cover_range(offset, bytes.len(), &parsed_hashes) {
-            hashes = self
-                .invoke_in_dc(
-                    main_dc,
-                    &tl::functions::upload::GetCdnFileHashes {
-                        file_token: redirect.file_token.clone(),
-                        offset,
-                    },
-                )
-                .await?;
-        }
-
-        decrypt_and_verify_tl_cdn_chunk(redirect, offset, bytes, &hashes)
-    }
-
     /// Returns a new iterator over the contents of a media document that will be downloaded.
     ///
     /// # Examples
@@ -610,6 +567,9 @@ impl Client {
             size,
             variant,
             dc_id: downloadable.dc_id(),
+            connection: self.next_download_connection(),
+            #[cfg(feature = "cdn")]
+            cdn_file: None,
             #[cfg(feature = "transfers")]
             range_start: None,
             #[cfg(feature = "transfers")]
@@ -641,10 +601,19 @@ impl Client {
         on_progress: Option<TransferProgressCallback>,
     ) -> Result<(), InvocationError> {
         let path = path.as_ref();
-        let part_path = std::path::PathBuf::from(format!("{}.part", path.display()));
+        // Not formatted as text, because paths don't have to be valid Unicode.
+        let mut part_path = path.as_os_str().to_owned();
+        part_path.push(".part");
         let existing_len = match fs::metadata(&part_path).await {
-            Ok(meta) => meta.len(),
-            Err(_) => 0,
+            // What's there can't be from this file if it's larger.
+            Ok(meta)
+                if downloadable
+                    .size()
+                    .is_none_or(|size| meta.len() <= size as u64) =>
+            {
+                meta.len()
+            }
+            _ => 0,
         };
         let aligned_offset =
             ((existing_len / MIN_CHUNK_SIZE as u64) * MIN_CHUNK_SIZE as u64) as i64;
@@ -709,23 +678,40 @@ impl Client {
         downloadable: &D,
         path: P,
     ) -> Result<(), InvocationError> {
-        // Concurrent downloader
-        if let Some((location, size)) = downloadable
-            .to_raw_input_location()
-            .zip(downloadable.size())
-        {
-            let dc_id = downloadable
-                .dc_id()
-                .map_or_else(|| self.0.session.home_dc_id(), Ok)?;
-            if size > BIG_FILE_SIZE {
-                return self
-                    .download_media_concurrent(location, size, path, WORKER_COUNT, dc_id)
-                    .await;
-            }
-        }
+        self.download_media_from(downloadable, path, || self.iter_download(downloadable))
+            .await
+    }
 
-        let mut download = self.iter_download(downloadable);
-        Ok(Client::load(path, &mut download).await?)
+    /// Downloads a media file like [`Client::download_media`], but from Telegram's CDN if it's there.
+    ///
+    /// See [`DownloadIter::cdn_supported`] to know what it is.
+    #[cfg(all(feature = "fs", feature = "cdn"))]
+    pub async fn download_media_with_cdn<D: Downloadable, P: AsRef<Path>>(
+        &self,
+        downloadable: &D,
+        path: P,
+    ) -> Result<(), InvocationError> {
+        self.download_media_from(downloadable, path, || {
+            self.iter_download(downloadable).cdn_supported(true)
+        })
+        .await
+    }
+
+    #[cfg(feature = "fs")]
+    async fn download_media_from<D: Downloadable, P: AsRef<Path>>(
+        &self,
+        downloadable: &D,
+        path: P,
+        iter_download: impl Fn() -> DownloadIter,
+    ) -> Result<(), InvocationError> {
+        match downloadable.size() {
+            Some(size) if size > BIG_FILE_SIZE && downloadable.to_data().is_none() => {
+                let workers = worker_count(self.0.configuration.download_connections);
+                let workers = (0..workers).map(|_| iter_download()).collect();
+                Client::load_concurrently(path, workers, size).await
+            }
+            _ => Ok(Client::load(path, &mut iter_download()).await?),
+        }
     }
 
     #[cfg(feature = "fs")]
@@ -734,112 +720,58 @@ impl Client {
         while let Some(chunk) = download.next().await.map_err(io::Error::other)? {
             file.write_all(&chunk).await?;
         }
-
-        Ok(())
+        // Files are written in the background, and errors are only known after waiting for it.
+        file.flush().await
     }
 
-    /// Downloads a `Document` to specified path using multiple connections
+    /// Downloads several parts of a file of a known size at once, one for each of the `workers`.
     #[cfg(feature = "fs")]
-    async fn download_media_concurrent<P: AsRef<Path>>(
-        &self,
-        location: tl::enums::InputFileLocation,
-        size: usize,
+    async fn load_concurrently<P: AsRef<Path>>(
         path: P,
-        workers: usize,
-        dc_id: i32,
+        workers: Vec<DownloadIter>,
+        size: usize,
     ) -> Result<(), InvocationError> {
         // Allocate
         let mut file = fs::File::create(path).await.map_err(InvocationError::Io)?;
         file.set_len(size as u64)
             .await
             .map_err(InvocationError::Io)?;
-        file.seek(SeekFrom::Start(0))
-            .await
-            .map_err(InvocationError::Io)?;
 
-        // Start workers
-        let (tx, mut rx) = unbounded_channel();
-        let part_index = Arc::new(std::sync::atomic::AtomicI64::new(0));
-        let mut tasks = vec![];
-        for _ in 0..workers {
-            let location = location.clone();
-            let tx = tx.clone();
-            let part_index = part_index.clone();
-            let client = self.clone();
-            let task = tokio::task::spawn(async move {
-                let mut retry_offset = None;
-                let mut task_dc = dc_id;
-                loop {
-                    // Calculate file offset
-                    let offset: i64 = {
-                        if let Some(offset) = retry_offset {
-                            retry_offset = None;
-                            offset
-                        } else {
-                            let i = part_index.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            MAX_CHUNK_SIZE as i64 * i
-                        }
-                    };
-                    if offset >= size as i64 {
-                        break;
-                    }
-                    // Fetch from telegram
-                    let request = &tl::functions::upload::GetFile {
-                        precise: true,
-                        cdn_supported: false,
-                        location: location.clone(),
-                        offset,
-                        limit: MAX_CHUNK_SIZE,
-                    };
-                    match client.invoke_in_dc(task_dc, request).await {
-                        Ok(file) => {
-                            let bytes = extract_file_bytes(file)?;
-                            if tx.send((offset as u64, bytes)).is_err() {
-                                return Ok(());
-                            }
-                        }
-                        Err(InvocationError::Rpc(err)) if &err.name == "AUTH_KEY_UNREGISTERED" => {
-                            match client.copy_auth_to_dc(task_dc).await {
-                                Ok(_) => {
-                                    retry_offset = Some(offset);
-                                    continue;
-                                }
-                                Err(e) => return Err(e),
-                            }
-                        }
-                        Err(InvocationError::Rpc(err)) => {
-                            if err.code == FILE_MIGRATE_ERROR {
-                                task_dc = err.value.unwrap() as _;
-                                retry_offset = Some(offset);
-                                continue;
-                            }
-                            return Err(InvocationError::Rpc(err));
-                        }
-                        Err(e) => return Err(e),
-                    }
-                }
-                Ok::<(), InvocationError>(())
-            });
-            tasks.push(task);
-        }
-        drop(tx);
+        let offsets = &Mutex::new((0..size).step_by(MAX_CHUNK_SIZE as usize));
+        let workers = workers.into_iter().map(|worker| {
+            Box::pin(stream::unfold(worker, async |mut worker| {
+                let offset = offsets.lock().unwrap().next()?;
+                let part = worker.part(offset, size).await;
+                Some((part.map(|bytes| (offset as u64, bytes)), worker))
+            }))
+        });
+        let mut parts = stream::select_all(workers);
 
-        // File write loop
         let mut pos = 0;
-        while let Some((offset, data)) = rx.recv().await {
+        while let Some(part) = parts.next().await {
+            let (offset, data) = part?;
             if offset != pos {
                 file.seek(SeekFrom::Start(offset)).await?;
             }
             file.write_all(&data).await?;
             pos = offset + data.len() as u64;
         }
-
-        // Check if all tasks finished successfully
-        for task in tasks {
-            let res = task.await.map_err(io::Error::other)?;
-            res?;
-        }
+        file.flush().await?;
         Ok(())
+    }
+
+    async fn upload_part<R: tl::RemoteCall<Return = bool>>(
+        &self,
+        connection: FileConnection,
+        part: &R,
+    ) -> Result<(), io::Error> {
+        let home_dc_id = self.0.session.home_dc_id().map_err(io::Error::other)?;
+        let handle = &self.0.handle;
+        match handle.invoke_for_files(home_dc_id, connection, part).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(io::Error::other("server failed to store uploaded data")),
+            Err(error) => Err(io::Error::other(error)),
+        }
     }
 
     /// Uploads an async stream to Telegram servers.
@@ -856,6 +788,7 @@ impl Client {
     /// The stream size may be less or equal to the actual length of the stream, but not more.
     /// If it's less, you may continue to read from the stream after the method returns.
     /// If it's more, the method will fail because it does not have enough data to read.
+    /// It will also fail if it's zero, because Telegram does not support empty files.
     ///
     /// Note that Telegram uses the file name in certain methods, for example, to make sure the
     /// file is an image when trying to use send the file as photo media, so it is important that
@@ -894,32 +827,27 @@ impl Client {
         };
 
         let big_file = size > BIG_FILE_SIZE;
-        let parts = PartStream::new(stream, size);
+        let parts = PartStream::new(stream, size)?;
         let total_parts = parts.total_parts();
 
         if big_file {
             let parts = Arc::new(parts);
             let mut tasks = FuturesUnordered::new();
-            for _ in 0..WORKER_COUNT {
+            for _ in 0..worker_count(self.0.configuration.upload_connections) {
                 let handle = self.clone();
+                let connection = self.next_upload_connection();
                 let parts = Arc::clone(&parts);
                 let task = async move {
                     while let Some((part, bytes)) = parts.next_part().await? {
-                        let ok = handle
-                            .invoke(&tl::functions::upload::SaveBigFilePart {
-                                file_id,
-                                file_part: part,
-                                file_total_parts: total_parts,
-                                bytes,
-                            })
-                            .await
-                            .map_err(io::Error::other)?;
-
-                        if !ok {
-                            return Err(io::Error::other("server failed to store uploaded data"));
-                        }
+                        let request = tl::functions::upload::SaveBigFilePart {
+                            file_id,
+                            file_part: part,
+                            file_total_parts: total_parts,
+                            bytes,
+                        };
+                        handle.upload_part(connection, &request).await?;
                     }
-                    Ok(())
+                    Ok::<_, io::Error>(())
                 };
                 tasks.push(task);
             }
@@ -937,21 +865,16 @@ impl Client {
                 .into(),
             ))
         } else {
+            let connection = self.next_upload_connection();
             let mut md5 = md5::Context::new();
             while let Some((part, bytes)) = parts.next_part().await? {
                 md5.consume(&bytes);
-                let ok = self
-                    .invoke(&tl::functions::upload::SaveFilePart {
-                        file_id,
-                        file_part: part,
-                        bytes,
-                    })
-                    .await
-                    .map_err(io::Error::other)?;
-
-                if !ok {
-                    return Err(io::Error::other("server failed to store uploaded data"));
-                }
+                let request = tl::functions::upload::SaveFilePart {
+                    file_id,
+                    file_part: part,
+                    bytes,
+                };
+                self.upload_part(connection, &request).await?;
             }
             Ok(Uploaded::from_raw(
                 tl::types::InputFile {
@@ -1001,7 +924,7 @@ impl Client {
         };
 
         let big_file = size > BIG_FILE_SIZE;
-        let parts = PartStream::new(stream, size);
+        let parts = PartStream::new(stream, size)?;
         let total_parts = parts.total_parts();
         let uploaded_bytes = Arc::new(AtomicU64::new(0));
         let total_u64 = size as u64;
@@ -1009,8 +932,9 @@ impl Client {
         if big_file {
             let parts = Arc::new(parts);
             let mut tasks = FuturesUnordered::new();
-            for _ in 0..WORKER_COUNT {
+            for _ in 0..worker_count(self.0.configuration.upload_connections) {
                 let handle = self.clone();
+                let connection = self.next_upload_connection();
                 let parts = Arc::clone(&parts);
                 let cancel = options.cancel.clone();
                 let progress = options.on_progress.clone();
@@ -1024,18 +948,13 @@ impl Client {
                             ));
                         }
                         let chunk_len = bytes.len() as u64;
-                        let ok = handle
-                            .invoke(&tl::functions::upload::SaveBigFilePart {
-                                file_id,
-                                file_part: part,
-                                file_total_parts: total_parts,
-                                bytes,
-                            })
-                            .await
-                            .map_err(io::Error::other)?;
-                        if !ok {
-                            return Err(io::Error::other("server failed to store uploaded data"));
-                        }
+                        let request = tl::functions::upload::SaveBigFilePart {
+                            file_id,
+                            file_part: part,
+                            file_total_parts: total_parts,
+                            bytes,
+                        };
+                        handle.upload_part(connection, &request).await?;
                         let done =
                             uploaded_bytes.fetch_add(chunk_len, Ordering::AcqRel) + chunk_len;
                         if let Some(cb) = &progress {
@@ -1063,6 +982,7 @@ impl Client {
                 .into(),
             ))
         } else {
+            let connection = self.next_upload_connection();
             let mut md5 = md5::Context::new();
             while let Some((part, bytes)) = parts.next_part().await? {
                 if options
@@ -1077,17 +997,12 @@ impl Client {
                 }
                 let chunk_len = bytes.len() as u64;
                 md5.consume(&bytes);
-                let ok = self
-                    .invoke(&tl::functions::upload::SaveFilePart {
-                        file_id,
-                        file_part: part,
-                        bytes,
-                    })
-                    .await
-                    .map_err(io::Error::other)?;
-                if !ok {
-                    return Err(io::Error::other("server failed to store uploaded data"));
-                }
+                let request = tl::functions::upload::SaveFilePart {
+                    file_id,
+                    file_part: part,
+                    bytes,
+                };
+                self.upload_part(connection, &request).await?;
                 let done = uploaded_bytes.fetch_add(chunk_len, Ordering::AcqRel) + chunk_len;
                 if let Some(cb) = &options.on_progress {
                     cb(TransferProgress {
@@ -1122,7 +1037,7 @@ impl Client {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "a".to_owned());
+            .unwrap_or_default();
         self.upload_stream_with_options(&mut file, size, name, options)
             .await
     }
@@ -1159,9 +1074,12 @@ impl Client {
         let size = file.seek(SeekFrom::End(0)).await? as usize;
         file.seek(SeekFrom::Start(0)).await?;
 
-        // File name will only be `None` for `..` path, and directories cannot be uploaded as
-        // files, so it's fine to unwrap.
-        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        // Some paths, such as `..`, don't have a name. They can't be uploaded, but opening them
+        // may still work.
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
 
         self.upload_stream(&mut file, size, name).await
     }
@@ -1174,19 +1092,31 @@ struct PartStreamInner<'a, S: AsyncRead + Unpin> {
 
 struct PartStream<'a, S: AsyncRead + Unpin> {
     inner: AsyncMutex<PartStreamInner<'a, S>>,
+    size: usize,
     total_parts: i32,
 }
 
 impl<'a, S: AsyncRead + Unpin> PartStream<'a, S> {
-    fn new(stream: &'a mut S, size: usize) -> Self {
-        let total_parts = size.div_ceil(MAX_CHUNK_SIZE as usize) as i32;
-        Self {
+    fn new(stream: &'a mut S, size: usize) -> Result<Self, io::Error> {
+        if size == 0 {
+            // Telegram doesn't have empty files, but the error would only come when using it.
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty files can't be uploaded",
+            ));
+        }
+        // Telegram's own limit is much lower, but it depends on the account. This one also catches
+        // directories, which may have a bogus size.
+        let total_parts = i32::try_from(size.div_ceil(MAX_CHUNK_SIZE as usize))
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the file is too large"))?;
+        Ok(Self {
             inner: AsyncMutex::new(PartStreamInner {
                 stream,
                 current_part: 0,
             }),
+            size,
             total_parts,
-        }
+        })
     }
 
     fn total_parts(&self) -> i32 {
@@ -1195,36 +1125,16 @@ impl<'a, S: AsyncRead + Unpin> PartStream<'a, S> {
 
     async fn next_part(&self) -> Result<Option<(i32, Vec<u8>)>, io::Error> {
         let mut lock = self.inner.lock().await;
-        if lock.current_part >= self.total_parts {
+        let part = lock.current_part;
+        if part >= self.total_parts {
             return Ok(None);
         }
-        let mut read = 0;
-        let mut buffer = vec![0; MAX_CHUNK_SIZE as usize];
-
-        while read != buffer.len() {
-            let n = lock.stream.read(&mut buffer[read..]).await?;
-            if n == 0 {
-                if lock.current_part == self.total_parts - 1 {
-                    break;
-                } else {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "reached EOF before reaching the last file part",
-                    ));
-                }
-            }
-            read += n;
-        }
-
-        let bytes = if read == buffer.len() {
-            buffer
-        } else {
-            buffer[..read].to_vec()
-        };
-
-        let res = Ok(Some((lock.current_part, bytes)));
+        // Not more than the size, as the stream may have other data after the file.
+        let offset = part as usize * MAX_CHUNK_SIZE as usize;
+        let mut bytes = vec![0; (self.size - offset).min(MAX_CHUNK_SIZE as usize)];
+        lock.stream.read_exact(&mut bytes).await?;
         lock.current_part += 1;
-        res
+        Ok(Some((part, bytes)))
     }
 }
 

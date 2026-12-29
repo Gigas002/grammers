@@ -85,3 +85,41 @@ fn unpack_bad_status() {
         Err(Error::BadStatus { status: 404 })
     );
 }
+
+// The header's own 4 bytes were not counted, so a packet split anywhere in its last
+// 4 bytes was reported as complete and slicing it panicked.
+#[test]
+fn unpack_waits_for_the_last_bytes_of_a_split_packet() {
+    let mut transport = Intermediate::new();
+    let mut packet = 40i32.to_le_bytes().to_vec();
+    packet.extend_from_slice(&[7; 40]);
+
+    for received in 0..packet.len() {
+        assert_eq!(
+            transport.unpack(&mut packet[..received]),
+            Err(Error::MissingBytes),
+            "{received} bytes received"
+        );
+    }
+    assert_eq!(
+        transport.unpack(&mut packet),
+        Ok(UnpackedOffset {
+            data_range: 4..44,
+            next_offset: 44,
+        })
+    );
+}
+
+// A status split after its header read past the end of the buffer.
+#[test]
+fn unpack_waits_for_a_split_status() {
+    let mut transport = Intermediate::new();
+    let mut packet = 4i32.to_le_bytes().to_vec();
+    assert_eq!(transport.unpack(&mut packet), Err(Error::MissingBytes));
+
+    packet.extend_from_slice(&(-404i32).to_le_bytes());
+    assert_eq!(
+        transport.unpack(&mut packet),
+        Err(Error::BadStatus { status: 404 })
+    );
+}

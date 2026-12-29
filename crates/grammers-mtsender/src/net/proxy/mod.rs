@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 
 use super::http_connect;
-use super::mtproxy;
-use super::tcp::resolve_proxy_host;
+use super::mtproxy::{self, MtProxySecret, MtProxySpec};
+use super::tcp::{NetStream, resolve_proxy_host};
 
 #[cfg(test)]
 mod tests;
@@ -103,20 +103,10 @@ impl ProxyConfig {
 
         if mtproxy::is_mtproxy_parsed(&parsed) {
             let spec = mtproxy::parse_url(&parsed)?;
-            let mut secret_hex = String::with_capacity(
-                spec.secret.key.len() * 2 + if spec.secret.padded { 2 } else { 0 },
-            );
-            if spec.secret.padded {
-                secret_hex.push_str("dd");
-            }
-            for b in &spec.secret.key {
-                use std::fmt::Write as _;
-                let _ = write!(&mut secret_hex, "{b:02x}");
-            }
             return Ok(Self::MtProto {
+                secret: spec.secret.to_hex(),
                 host: spec.host,
                 port: spec.port,
-                secret: secret_hex,
             });
         }
 
@@ -269,6 +259,8 @@ fn format_auth_url(
     http_only: bool,
 ) -> String {
     let host_fmt = format_host(host);
+    let username = username.map(http_connect::percent_encode);
+    let password = password.map(http_connect::percent_encode);
     let auth = match (username, password) {
         (Some(u), Some(p)) if !u.is_empty() || !p.is_empty() => format!("{u}:{p}@"),
         (Some(u), None) if !u.is_empty() => format!("{u}@"),
@@ -332,10 +324,13 @@ pub async fn ping_proxy(
                 }
                 Ok(())
             }
-            ProxyConfig::MtProto { host, port, .. } => {
-                let proxy_addr = resolve_proxy_host(host, *port).await?;
-                let stream = TcpStream::connect(proxy_addr).await?;
-                drop(stream);
+            ProxyConfig::MtProto { host, port, secret } => {
+                let spec = MtProxySpec {
+                    host: host.clone(),
+                    port: *port,
+                    secret: MtProxySecret::parse(secret)?,
+                };
+                NetStream::connect_mtproxy(&spec).await?;
                 Ok(())
             }
         }
@@ -384,6 +379,18 @@ impl ProxyPool {
                 on_failover: None,
             })),
         }
+    }
+
+    /// Replaces all the proxies, of which the first one is used from now on.
+    ///
+    /// The pool can be the one of a running [`SenderPool`](crate::SenderPool), as all its clones are
+    /// the same. Its connections don't change until
+    /// [`SenderPoolHandle::reconnect`](crate::SenderPoolHandle::reconnect) is called. If there are
+    /// none, it doesn't use a proxy unless `ConnectionParams::proxy_url` has one.
+    pub fn replace(&self, proxies: Vec<ProxyConfig>) {
+        let mut state = self.state.lock().unwrap();
+        state.proxies = proxies;
+        state.active = 0;
     }
 
     /// Attaches a failover callback invoked whenever [`Self::advance_on_error`] switches proxies.

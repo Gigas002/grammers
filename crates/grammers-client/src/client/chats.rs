@@ -19,7 +19,7 @@ use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use grammers_tl_types as tl;
 use tracing::warn;
 
-use super::{Client, IterBuffer};
+use super::{Client, IterBuffer, NOT_MODIFIED_REASON};
 use crate::media::Photo;
 use crate::message::Message;
 use crate::peer::ActionSender;
@@ -109,30 +109,22 @@ impl ParticipantIter {
                 buffer,
                 total,
             } => {
-                assert!(buffer.is_empty());
                 let tl::enums::messages::ChatFull::Full(full) = client
                     .invoke(&tl::functions::messages::GetFullChat { chat_id: *chat_id })
                     .await?;
 
-                let chat = match full.full_chat {
-                    tl::enums::ChatFull::Full(chat) => chat,
-                    tl::enums::ChatFull::ChannelFull(_) => panic!(
-                        "API returned ChannelFull even though messages::GetFullChat was used"
-                    ),
-                    tl::enums::ChatFull::CommunityFull(_) => panic!(
-                        "API returned CommunityFull even though messages::GetFullChat was used"
-                    ),
+                let tl::enums::ChatFull::Full(chat) = full.full_chat else {
+                    return Err(InvocationError::Dropped(
+                        "the response is not from a small group chat",
+                    ));
                 };
 
-                // Don't actually care for the chats, just the users.
+                // Only users can be in small groups.
                 let mut peers = client.build_peer_map(full.users, Vec::new()).await;
 
                 let participants = match chat.participants {
                     tl::enums::ChatParticipants::Forbidden(c) => {
-                        if let Some(p) = c.self_participant {
-                            buffer.push_back(Participant::from_raw_chat(&mut peers, p));
-                        }
-                        return Ok(buffer.len());
+                        c.self_participant.into_iter().collect()
                     }
                     tl::enums::ChatParticipants::Participants(c) => c.participants,
                 };
@@ -140,22 +132,21 @@ impl ParticipantIter {
                 buffer.extend(
                     participants
                         .into_iter()
-                        .map(|p| Participant::from_raw_chat(&mut peers, p)),
+                        .filter_map(|p| Participant::from_raw_chat(&mut peers, p)),
                 );
 
                 *total = Some(buffer.len());
                 Ok(buffer.len())
             }
             ParticipantIterInner::Channel(iter) => {
-                assert!(iter.buffer.is_empty());
                 use tl::enums::channels::ChannelParticipants::*;
 
                 iter.request.limit = iter.determine_limit(MAX_PARTICIPANT_LIMIT);
-                let (count, participants, _, users) =
+                let (count, participants, chats, users) =
                     match iter.client.invoke(&iter.request).await? {
                         Participants(p) => (p.count, p.participants, p.chats, p.users),
                         NotModified => {
-                            panic!("API returned Dialogs::NotModified even though hash = 0")
+                            return Err(InvocationError::Dropped(NOT_MODIFIED_REASON));
                         }
                     };
 
@@ -164,17 +155,16 @@ impl ParticipantIter {
                 // was an admin bot account, not sure why it's not included.
                 //
                 // In any case we pick whichever size is highest to avoid weird cases like this.
-                iter.last_chunk =
-                    usize::max(participants.len(), users.len()) < iter.request.limit as usize;
+                iter.last_chunk = participants.is_empty()
+                    || usize::max(participants.len(), users.len()) < iter.request.limit as usize;
                 iter.request.offset += participants.len() as i32;
 
-                // Don't actually care for the chats, just the users.
-                let mut peers = iter.client.build_peer_map(users, Vec::new()).await;
+                let mut peers = iter.client.build_peer_map(users, chats).await;
 
                 iter.buffer.extend(
                     participants
                         .into_iter()
-                        .map(|p| Participant::from_raw_channel(&mut peers, p)),
+                        .filter_map(|p| Participant::from_raw_channel(&mut peers, p)),
                 );
 
                 iter.total = Some(count as usize);
@@ -188,32 +178,24 @@ impl ParticipantIter {
     ///
     /// Returns `None` if the `limit` is reached or there are no participants left.
     pub async fn next(&mut self) -> Result<Option<Participant>, InvocationError> {
-        // Need to split the `match` because `fill_buffer()` borrows mutably.
-        match &mut self.0 {
-            ParticipantIterInner::Empty => {}
-            ParticipantIterInner::Chat { buffer, .. } => {
-                if buffer.is_empty() {
-                    self.fill_buffer().await?;
+        loop {
+            match &mut self.0 {
+                ParticipantIterInner::Empty => return Ok(None),
+                // They're all fetched at once.
+                ParticipantIterInner::Chat {
+                    buffer,
+                    total: Some(_),
+                    ..
+                } => return Ok(buffer.pop_front()),
+                ParticipantIterInner::Chat { total: None, .. } => {}
+                // A page may have nothing to return, but only the last one is the end.
+                ParticipantIterInner::Channel(iter) => {
+                    if let Some(result) = iter.next_raw() {
+                        return result;
+                    }
                 }
             }
-            ParticipantIterInner::Channel(iter) => {
-                if let Some(result) = iter.next_raw() {
-                    return result;
-                }
-                self.fill_buffer().await?;
-            }
-        }
-
-        match &mut self.0 {
-            ParticipantIterInner::Empty => Ok(None),
-            ParticipantIterInner::Chat { buffer, .. } => {
-                let result = buffer.pop_front();
-                if buffer.is_empty() {
-                    self.0 = ParticipantIterInner::Empty;
-                }
-                Ok(result)
-            }
-            ParticipantIterInner::Channel(iter) => Ok(iter.pop_item()),
+            self.fill_buffer().await?;
         }
     }
 
@@ -412,17 +394,17 @@ impl Client {
     /// # }
     /// ```
     pub async fn get_me(&self) -> Result<User, InvocationError> {
-        let mut res = self
+        let me = self
             .invoke(&tl::functions::users::GetUsers {
                 id: vec![tl::enums::InputUser::UserSelf],
             })
-            .await?;
+            .await?
+            .pop()
+            .ok_or(InvocationError::Dropped(
+                "the response does not have the logged-in user",
+            ))?;
 
-        if res.len() != 1 {
-            panic!("fetching only one user should exactly return one user");
-        }
-
-        Ok(User::from_raw(self, res.pop().unwrap()))
+        Ok(User::from_raw(self, me))
     }
 
     /// Iterate over the participants of a chat.
@@ -440,7 +422,7 @@ impl Client {
     /// while let Some(participant) = participants.next().await? {
     ///     println!(
     ///         "{} has role {:?}",
-    ///         participant.user.first_name().unwrap_or(&participant.user.id().to_string()),
+    ///         participant.peer.name().unwrap_or(&participant.peer.id().to_string()),
     ///         participant.role
     ///     );
     /// }
@@ -623,7 +605,7 @@ impl Client {
     /// # }
     /// ```
     pub async fn resolve_peer<C: Into<PeerRef>>(&self, peer: C) -> Result<Peer, InvocationError> {
-        let peer = peer.into();
+        let peer = self.resolve_self(peer.into()).await?;
         let mut peers = match peer.id.kind() {
             PeerKind::User => {
                 let res = self
@@ -631,9 +613,6 @@ impl Client {
                         id: vec![peer.into()],
                     })
                     .await?;
-                if res.len() > 1 {
-                    panic!("fetching only one user should exactly return one user");
-                }
                 self.build_peer_map(res, Vec::new()).await
             }
             PeerKind::Chat => {
@@ -646,9 +625,6 @@ impl Client {
                     tl::enums::messages::Chats::Chats(chats) => chats.chats,
                     tl::enums::messages::Chats::Slice(chat_slice) => chat_slice.chats,
                 };
-                if res.len() > 1 {
-                    panic!("fetching only one chat should exactly return one chat");
-                }
                 self.build_peer_map(Vec::new(), res).await
             }
             PeerKind::Channel => {
@@ -661,9 +637,6 @@ impl Client {
                     tl::enums::messages::Chats::Chats(chats) => chats.chats,
                     tl::enums::messages::Chats::Slice(chat_slice) => chat_slice.chats,
                 };
-                if res.len() > 1 {
-                    panic!("fetching only one channel should exactly return one chat");
-                }
                 self.build_peer_map(Vec::new(), res).await
             }
         };

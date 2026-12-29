@@ -295,7 +295,7 @@ pub struct SchedulerStats {
 struct LaneWaiter {
     lane: RequestLane,
     seq: u64,
-    tx: oneshot::Sender<()>,
+    tx: oneshot::Sender<LanePermit>,
 }
 
 impl PartialEq for LaneWaiter {
@@ -343,20 +343,33 @@ impl std::fmt::Debug for PriorityGate {
     }
 }
 
+/// The right to use one of the slots, given to the next waiter when dropped.
+///
+/// The permit itself is sent to the waiter. If the waiter is cancelled, the permit it already got
+/// is dropped with it, so the slot is never lost.
 struct LanePermit {
-    gate: Arc<PriorityGate>,
+    /// Only `None` if another permit has the slot now.
+    gate: Option<Arc<PriorityGate>>,
 }
 
 impl Drop for LanePermit {
     fn drop(&mut self) {
-        let mut state = self.gate.state.lock().unwrap();
-        while let Some(waiter) = state.waiters.pop() {
-            if waiter.tx.send(()).is_ok() {
-                // Transfer our in-flight slot directly to the woken highest-priority waiter.
-                return;
+        while let Some(gate) = self.gate.take() {
+            let waiter = {
+                let mut state = gate.state.lock().unwrap();
+                let waiter = state.waiters.pop();
+                if waiter.is_none() {
+                    state.in_flight = state.in_flight.saturating_sub(1);
+                }
+                waiter
+            };
+            // Not while locked: a permit that can't be sent comes back, to try with another waiter.
+            if let Some(waiter) = waiter
+                && let Err(mut unsent) = waiter.tx.send(LanePermit { gate: Some(gate) })
+            {
+                self.gate = unsent.gate.take();
             }
         }
-        state.in_flight = state.in_flight.saturating_sub(1);
     }
 }
 
@@ -377,7 +390,9 @@ impl PriorityGate {
             let mut state = self.state.lock().unwrap();
             if state.in_flight < self.max_in_flight {
                 state.in_flight += 1;
-                return LanePermit { gate: self.clone() };
+                return LanePermit {
+                    gate: Some(self.clone()),
+                };
             }
             let seq = state.next_seq;
             state.next_seq += 1;
@@ -385,8 +400,8 @@ impl PriorityGate {
             state.waiters.push(LaneWaiter { lane, seq, tx });
             rx
         };
-        let _ = rx.await;
-        LanePermit { gate: self.clone() }
+        rx.await
+            .expect("waiters are only removed to give them a permit")
     }
 }
 

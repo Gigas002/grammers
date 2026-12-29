@@ -52,6 +52,20 @@ fn peer_id_constructors_round_trip_and_validate_ranges() {
 }
 
 #[test]
+fn peer_id_kind_of_unknown_ranges() {
+    for (id, kind) in [
+        (0, PeerKind::User),
+        (0xffffffffff + 1, PeerKind::User),
+        (-1, PeerKind::Chat),
+        (-1_000_000_000_000 - 997_852_516_352 - 1, PeerKind::Channel),
+        (i64::MAX, PeerKind::User),
+        (i64::MIN, PeerKind::Channel),
+    ] {
+        assert_eq!(PeerId(id).kind(), kind, "for {id}");
+    }
+}
+
+#[test]
 fn peer_auth_and_ambient_ref() {
     assert_eq!(PeerAuth::default().hash(), 0);
     assert_eq!(PeerAuth::from_hash(987654321).hash(), 987654321);

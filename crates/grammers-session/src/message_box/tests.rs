@@ -825,3 +825,392 @@ fn test_cold_restart_and_multi_hour_offline_gap_recovery_across_channels() {
             .any(|c| c.id == 700 && c.pts == 250)
     );
 }
+
+fn bot_stopped(qts: i32) -> tl::enums::Update {
+    tl::enums::Update::BotStopped(tl::types::UpdateBotStopped {
+        user_id: 1,
+        date: 0,
+        stopped: true,
+        qts,
+    })
+}
+
+#[test]
+fn test_channel_difference_returns_other_updates() {
+    for r#final in [false, true] {
+        reset_time();
+        let mut message_boxes = MessageBoxes::new();
+        message_boxes.try_set_channel_state(12, 34);
+        message_boxes.try_begin_get_diff(super::Key::Channel(12));
+
+        let (updates, _, _) = message_boxes.apply_channel_difference(
+            tl::types::updates::ChannelDifference {
+                r#final,
+                pts: 36,
+                timeout: None,
+                new_messages: vec![],
+                other_updates: vec![channel_update(12, 35), channel_update(12, 36)],
+                chats: vec![],
+                users: vec![],
+                topics: None,
+            }
+            .into(),
+        );
+
+        let updates = updates.into_iter().map(|(u, _)| u).collect::<Vec<_>>();
+        assert_eq!(updates, [channel_update(12, 35), channel_update(12, 36)]);
+        assert_eq!(message_boxes.get_channel_difference().is_none(), r#final);
+
+        // Now that they're applied, receiving them again has to be ignored.
+        if r#final {
+            let repeated = message_boxes.process_updates(channel_updates(12, 0, 0, 36));
+            assert_eq!(repeated, Ok((vec![], vec![], vec![])));
+        }
+    }
+}
+
+#[test]
+fn test_account_difference_returns_updates_of_both_boxes() {
+    for gap in [super::Key::Common, super::Key::Secondary] {
+        reset_time();
+        let mut message_boxes = MessageBoxes::new();
+        message_boxes.set_state(state(1, 1, 10, 20));
+        message_boxes.try_begin_get_diff(gap);
+
+        let (updates, _, _) = message_boxes.apply_difference(
+            tl::types::updates::Difference {
+                new_messages: vec![],
+                new_encrypted_messages: vec![],
+                other_updates: vec![update(11), bot_stopped(21)],
+                chats: vec![],
+                users: vec![],
+                topics: None,
+                state: state(2, 2, 11, 21).into(),
+            }
+            .into(),
+        );
+
+        let updates = updates.into_iter().map(|(u, _)| u).collect::<Vec<_>>();
+        assert_eq!(updates.len(), 2, "gap in {gap:?}: {updates:?}");
+        assert!(updates.contains(&update(11)));
+        assert!(updates.contains(&bot_stopped(21)));
+        assert_eq!(message_boxes.get_difference(), None);
+    }
+}
+
+#[test]
+fn test_channel_too_long_keeps_known_pts() {
+    reset_time();
+    let mut message_boxes = MessageBoxes::new();
+    message_boxes.try_set_channel_state(12, 34);
+
+    for channel_id in [12, 13] {
+        let result = message_boxes.process_updates(UpdatesLike::Updates(
+            tl::types::UpdateShort {
+                update: tl::types::UpdateChannelTooLong {
+                    channel_id,
+                    pts: Some(500),
+                    last_message: None,
+                    last_msg_date: None,
+                    last_msg_id: None,
+                }
+                .into(),
+                date: 0,
+            }
+            .into(),
+        ));
+        assert_eq!(result, Ok((vec![], vec![], vec![])));
+    }
+
+    assert_eq!(
+        message_boxes.session_state().channels,
+        [
+            ChannelState { id: 12, pts: 34 },
+            ChannelState { id: 13, pts: 500 },
+        ]
+    );
+    assert_eq!(
+        message_boxes.get_channel_difference(),
+        Some(get_channel_difference(12, 34))
+    );
+}
+
+#[test]
+fn test_secondary_gap_without_common_state() {
+    reset_time();
+    let bot_stopped_updates = |qts| {
+        UpdatesLike::Updates(
+            tl::types::UpdateShort {
+                update: bot_stopped(qts),
+                date: 0,
+            }
+            .into(),
+        )
+    };
+    let mut message_boxes = MessageBoxes::new();
+    message_boxes
+        .process_updates(bot_stopped_updates(20))
+        .unwrap();
+    message_boxes
+        .process_updates(bot_stopped_updates(22))
+        .unwrap();
+    advance_time_by(POSSIBLE_GAP_TIMEOUT);
+    message_boxes.check_deadlines();
+
+    assert_eq!(
+        message_boxes.get_difference(),
+        Some(tl::functions::updates::GetDifference {
+            pts_total_limit: Some(1),
+            ..get_difference(1, 1, 20)
+        })
+    );
+
+    // The next gap can be recovered from as usual.
+    message_boxes.apply_difference(tl::types::updates::DifferenceTooLong { pts: 10 }.into());
+    assert_eq!(message_boxes.get_difference(), None);
+    message_boxes
+        .process_updates(bot_stopped_updates(23))
+        .unwrap();
+    advance_time_by(POSSIBLE_GAP_TIMEOUT);
+    message_boxes.check_deadlines();
+    assert_eq!(
+        message_boxes.get_difference(),
+        Some(get_difference(1, 10, 20))
+    );
+}
+
+#[test]
+fn test_bot_updates_advance_qts() {
+    reset_time();
+    let peer: tl::enums::Peer = tl::types::PeerUser { user_id: 1 }.into();
+    let message: tl::enums::Message = tl::types::MessageEmpty {
+        id: 1,
+        peer_id: None,
+    }
+    .into();
+    let updates: Vec<tl::enums::Update> = vec![
+        tl::types::UpdateMessagePollVote {
+            poll_id: 1,
+            peer: peer.clone(),
+            options: vec![],
+            positions: vec![],
+            qts: 1,
+        }
+        .into(),
+        tl::types::UpdateBotBusinessConnect {
+            connection: tl::types::BotBusinessConnection {
+                disabled: false,
+                connection_id: String::new(),
+                user_id: 1,
+                dc_id: 2,
+                date: 3,
+                rights: None,
+            }
+            .into(),
+            qts: 2,
+        }
+        .into(),
+        tl::types::UpdateManagedBot {
+            user_id: 1,
+            bot_id: 2,
+            qts: 3,
+        }
+        .into(),
+        tl::types::UpdateBotGuestChatQuery {
+            query_id: 1,
+            message,
+            reference_messages: None,
+            qts: 4,
+        }
+        .into(),
+        tl::types::UpdateBotStarsSubscription {
+            canceled: false,
+            payment_failed: false,
+            restored: false,
+            user_id: 1,
+            payload: vec![],
+            qts: 5,
+        }
+        .into(),
+        // Deletes many messages, but it's still one update.
+        tl::types::UpdateBotDeleteBusinessMessage {
+            connection_id: String::new(),
+            peer: peer.clone(),
+            messages: vec![1, 2, 3],
+            qts: 6,
+        }
+        .into(),
+        bot_stopped(7),
+    ];
+
+    let mut message_boxes = MessageBoxes::new();
+    for (update, qts) in updates.into_iter().zip(1..) {
+        let (received, _, _) = message_boxes
+            .process_updates(UpdatesLike::Updates(
+                tl::types::UpdateShort {
+                    update: update.clone(),
+                    date: 0,
+                }
+                .into(),
+            ))
+            .unwrap();
+        assert_eq!(received.len(), 1, "{update:?} was not processed");
+        assert_eq!(received[0].0, update);
+        assert_eq!(
+            received[0].1.message_box,
+            Some(MessageBox::Secondary { qts })
+        );
+    }
+    assert_eq!(message_boxes.session_state().qts, 7);
+}
+
+#[test]
+fn test_message_widget_data_advances_pts() {
+    reset_time();
+    let widget_data = |peer: tl::enums::Peer, pts| {
+        UpdatesLike::Updates(
+            tl::types::UpdateShort {
+                update: tl::types::UpdateMessageWidgetData {
+                    peer,
+                    msg_id: 1,
+                    public_data: None,
+                    public_data_hash: None,
+                    chat_data: None,
+                    pts,
+                    pts_count: 1,
+                }
+                .into(),
+                date: 0,
+            }
+            .into(),
+        )
+    };
+    let mut message_boxes = MessageBoxes::new();
+    message_boxes
+        .process_updates(widget_data(tl::types::PeerUser { user_id: 1 }.into(), 5))
+        .unwrap();
+    message_boxes
+        .process_updates(widget_data(
+            tl::types::PeerChannel { channel_id: 12 }.into(),
+            6,
+        ))
+        .unwrap();
+
+    let state = message_boxes.session_state();
+    assert_eq!(state.pts, 5);
+    assert_eq!(state.channels, [ChannelState { id: 12, pts: 6 }]);
+}
+
+#[test]
+fn test_unexpected_channel_peers_do_not_panic() {
+    reset_time();
+    let peer: tl::enums::Peer = tl::types::PeerChannel { channel_id: 12 }.into();
+    let message: tl::enums::Message = tl::types::MessageEmpty {
+        id: 1,
+        peer_id: Some(peer.clone()),
+    }
+    .into();
+    let updates: Vec<tl::enums::Update> = vec![
+        tl::types::UpdateNewMessage {
+            message: message.clone(),
+            pts: 1,
+            pts_count: 1,
+        }
+        .into(),
+        tl::types::UpdateEditMessage {
+            message,
+            pts: 2,
+            pts_count: 1,
+        }
+        .into(),
+        tl::types::UpdateReadHistoryInbox {
+            folder_id: None,
+            peer: peer.clone(),
+            top_msg_id: None,
+            max_id: 1,
+            still_unread_count: 0,
+            pts: 3,
+            pts_count: 1,
+        }
+        .into(),
+        tl::types::UpdateReadHistoryOutbox {
+            peer: peer.clone(),
+            max_id: 1,
+            pts: 4,
+            pts_count: 1,
+        }
+        .into(),
+        tl::types::UpdatePinnedMessages {
+            pinned: true,
+            peer,
+            messages: vec![1],
+            pts: 5,
+            pts_count: 1,
+        }
+        .into(),
+    ];
+
+    let mut message_boxes = MessageBoxes::new();
+    let (received, _, _) = message_boxes
+        .process_updates(UpdatesLike::Updates(
+            tl::types::Updates {
+                updates: updates.clone(),
+                users: vec![],
+                chats: vec![],
+                date: 0,
+                seq: 0,
+            }
+            .into(),
+        ))
+        .unwrap();
+    let received = received.into_iter().map(|(u, _)| u).collect::<Vec<_>>();
+    assert_eq!(received, updates);
+    assert_eq!(message_boxes.session_state().pts, 5);
+}
+
+#[test]
+fn test_unexpected_channel_differences_do_not_panic() {
+    reset_time();
+    advance_time_by(Duration::from_secs(1));
+    let mut message_boxes = MessageBoxes::new();
+    message_boxes.try_set_channel_state(12, 34);
+    message_boxes.try_begin_get_diff(super::Key::Channel(12));
+
+    message_boxes.apply_channel_difference(
+        tl::types::updates::ChannelDifferenceTooLong {
+            r#final: true,
+            timeout: Some(-1),
+            topics: None,
+            dialog: tl::types::DialogFolder {
+                pinned: false,
+                folder: tl::types::Folder {
+                    autofill_new_broadcasts: false,
+                    autofill_public_groups: false,
+                    autofill_new_correspondents: false,
+                    id: 1,
+                    title: String::new(),
+                    photo: None,
+                }
+                .into(),
+                peer: tl::types::PeerUser { user_id: 1 }.into(),
+                top_message: 1,
+                unread_muted_peers_count: 0,
+                unread_unmuted_peers_count: 0,
+                unread_muted_messages_count: 0,
+                unread_unmuted_messages_count: 0,
+            }
+            .into(),
+            messages: vec![],
+            chats: vec![],
+            users: vec![],
+        }
+        .into(),
+    );
+
+    assert_eq!(message_boxes.get_channel_difference(), None);
+    assert_eq!(
+        message_boxes.session_state().channels,
+        [ChannelState { id: 12, pts: 34 }]
+    );
+    assert!(message_boxes.check_deadlines() > Instant::now());
+}

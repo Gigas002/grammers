@@ -11,13 +11,16 @@ categories = ["cryptography"]
 
 [features]
 default = []
-# Opt-in ChaCha20-Poly1305 AEAD envelope encryption for local storage.
-aead = ["dep:chacha20poly1305"]
+# Opt-in ChaCha20-Poly1305 AEAD envelope encryption for local storage, and Argon2id for its keys.
+aead = ["dep:argon2", "dep:chacha20poly1305"]
 # Opt-in AES-256-CTR offset decryption and SHA-256 block verification for Telegram CDN files.
 cdn = []
+# Opt-in keys and hashes for connections that imitate TLS, as MTProto proxies can require.
+fake-tls = []
 
 [dependencies]
 aes.workspace = true
+argon2 = { workspace = true, optional = true }
 chacha20poly1305 = { workspace = true, optional = true }
 crypto-bigint.workspace = true
 crypto-primes.workspace = true

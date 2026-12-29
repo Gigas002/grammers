@@ -6,6 +6,9 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -30,6 +33,8 @@ pub struct UpdatesReceiver {
     session: Arc<ErasedSession>,
     message_box: MessageBoxes,
     updates: mpsc::Receiver<UpdatesLike>,
+    /// Received but not processed yet, so that it's not lost if processing it is cancelled.
+    received: Option<UpdatesLike>,
     buffer: VecDeque<UpdateAndPeers>,
     should_get_state: bool,
 }
@@ -105,6 +110,7 @@ impl UpdatesReceiver {
             session,
             message_box,
             updates,
+            received: None,
             buffer: VecDeque::new(),
             should_get_state,
         })
@@ -124,7 +130,6 @@ impl UpdatesReceiver {
         let session = self.session.clone();
 
         if self.should_get_state {
-            self.should_get_state = false;
             match self.invoke(&tl::functions::updates::GetState {}).await {
                 Ok(tl::enums::updates::State::State(state)) => {
                     session
@@ -144,9 +149,15 @@ impl UpdatesReceiver {
                     // `message_box` will try to correct its state as updates arrive.
                 }
             }
+            // Only once it's done, as this future may be dropped while waiting.
+            self.should_get_state = false;
         }
 
         loop {
+            if self.received.is_some() {
+                self.process_received_updates().await?;
+            }
+
             let (deadline, get_diff, get_channel_diff) = {
                 if let Some(update) = self.buffer.pop_front() {
                     return Ok(update);
@@ -225,7 +236,7 @@ impl UpdatesReceiver {
             }
 
             match timeout_at(deadline.into(), self.updates.recv()).await {
-                Ok(Some(updates)) => self.process_socket_updates(updates).await,
+                Ok(Some(updates)) => self.received = Some(updates),
                 Ok(None) => break Err(InvocationError::Dropped("updates channel was closed")),
                 Err(_) => {}
             }
@@ -254,10 +265,26 @@ impl UpdatesReceiver {
             .and_then(|body| R::Return::from_bytes(&body).map_err(|e| e.into()))
     }
 
-    async fn process_socket_updates(&mut self, updates: UpdatesLike) {
-        if let Ok((updates, users, chats)) = self.message_box.process_updates(updates) {
+    async fn process_received_updates(&mut self) -> Result<(), InvocationError> {
+        // The message box needs to know who the message was sent to.
+        if let Some(UpdatesLike::ShortSentMessage { request, .. }) = &mut self.received
+            && matches!(request.peer, tl::enums::InputPeer::PeerSelf)
+            && let Some(PeerInfo::User { id, auth, .. }) =
+                self.session.peer(PeerId::self_user()).await?
+        {
+            request.peer = tl::types::InputPeerUser {
+                user_id: id,
+                access_hash: auth.unwrap_or_default().hash(),
+            }
+            .into();
+        }
+
+        if let Some(updates) = self.received.take()
+            && let Ok((updates, users, chats)) = self.message_box.process_updates(updates)
+        {
             self.extend_update_queue(updates, users, chats);
         }
+        Ok(())
     }
 
     fn extend_update_queue(

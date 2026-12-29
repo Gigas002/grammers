@@ -92,7 +92,8 @@
 //! ## Default feature flags
 //!
 //! The following features are turned on by default:
-//! - `fs`: Enables `tokio/fs` feature.
+//! - `fs`: Enables the methods that read or write files, with the `tokio/fs` feature.
+//! - `mime-guess`: Enables guessing the MIME type of uploaded files from their name.
 //!
 //! ## Optional feature flags
 //! - `entities`: Enables typed Layer 238 message entity codec, safe UTF-16/UTF-8 conversion, and Telegram-flavor Markdown parsing.
@@ -117,7 +118,7 @@
 //! - `stories`: Enables Telegram Stories reading, reacting, publishing, editing, stealth mode, viewer lists, and albums (`stories.*`).
 //! - `proxy`: Enables `grammers-mtsender/proxy` feature.
 //! - `scheduler`: Enables `grammers-mtsender/scheduler` priority request scheduler.
-//! - `cdn`: Enables MTProto S6 CDN file download decryption and SHA-256 verification.
+//! - `cdn`: Enables file downloads from Telegram's CDN, with their decryption and verification.
 //! - `transfers`: Enables resumable `.part` downloads, progress/cancel hooks, and `FILE_REFERENCE_EXPIRED` refresh.
 //! - `desktop-updates`: Enables typed desktop state-sync update decoding.
 //! - `parse_invite_link`: Enables invite url parsing.
@@ -130,6 +131,8 @@ pub mod message;
 #[cfg(any(feature = "entities", feature = "markdown", feature = "html"))]
 pub mod parsers;
 pub mod peer;
+#[cfg(test)]
+pub(crate) mod test_server;
 pub mod update;
 pub(crate) mod utils;
 

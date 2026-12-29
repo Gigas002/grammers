@@ -20,14 +20,14 @@ map onto the eight workspace crates under `crates/` as follows:
 | **Schema & Codegen** | `grammers-tl-parser`, `grammers-tl-gen`, `grammers-tl-types` | TL grammar parser, build-time Rust codegen, generated Telegram API structs/enums/functions | Network I/O, Tokio runtime, filesystem state outside `build.rs` |
 | **Domain — Cryptography** | `grammers-crypto` | Pure, constant-time MTProto 2.0 primitives (`crypto-bigint`, `zeroize`, AES-256-IGE, obfuscated CTR, DH/RSA/2FA SRP) | Async runtime, network/disk I/O, `unsafe` |
 | **Domain — Protocol (Sans-I/O)** | `grammers-mtproto` | Pure MTProto 2.0 packet framing, encrypted/plain MTP state machines, transports, auth handshake state machine | Sockets, timers, Tokio runtime, storage |
-| **Storage / Ports** | `grammers-session` | `Session` trait, peer/update state (`MessageBox`), `MemorySession`, `SqliteSession` (default `rusqlite`), optional `TursoSession` (`turso` feature) | Network sockets, UI, CLI |
-| **Network I/O** | `grammers-mtsender` | Async Tokio TCP/WebSocket connections, DC pool, reconnect policies, SOCKS5, HTTP CONNECT, MTProto obfuscated proxy | UI, CLI, config files |
+| **Storage / Ports** | `grammers-session` | `Session` trait, peer/update state (`MessageBox`), `MemorySession`, `SqliteSession` (default `rusqlite`), optional `TursoSession` (`turso-storage` feature) | Network sockets, UI, CLI |
+| **Network I/O** | `grammers-mtsender` | Async Tokio TCP connections, DC pool, reconnect policies, SOCKS5, HTTP CONNECT, MTProto obfuscated proxy | UI, CLI, config files |
 | **High-Level Client** | `grammers-client` | High-level Telegram client API (auth, dialogs, messages, media, updates, HTML/Markdown parsers) | UI, CLI, subscriber installation (`tracing-subscriber` is dev-only for examples) |
 
 Project-specific invariants enforced across all eight crates:
 
 - **Zero `unsafe`**: `[workspace.lints.rust] unsafe_code = "forbid"` applies to every crate.
-- **Strict crate graph**: [`crates/README.md`](../crates/README.md) defines every allowed workspace edge and restricted crate (`tokio`, `rusqlite`, `turso`, `tokio-socks`, etc.) and is enforced by `scripts/check_crates.py`.
+- **Strict crate graph**: [`crates/README.md`](../crates/README.md) defines every allowed workspace edge and restricted library (`rusqlite`, `turso`, `tokio-socks`) and is enforced by `scripts/check_crates.py`.
 - **No panics on network/server input**: malformed payloads, invalid DH/RSA parameters, proxy responses, and CDN redirects return structured errors rather than panicking.
 - **Offline deterministic tests**: all live Telegram DC tests are marked `#[ignore]` so `scripts/gates.sh` and `scripts/stress.sh 20` run cleanly offline.
 - **Directory modules with sibling tests (§1.3)**: every tested module lives in `<module>/{mod.rs,tests.rs}` (or `src/tests.rs` for crate-root unit tests); no inline `#[cfg(test)] mod tests { ... }` blocks in production files.
@@ -122,7 +122,7 @@ README.md               # for users: what it is, install, usage, configuration
 CHANGELOG.md            # Keep a Changelog; every change adds a line under Unreleased
 Cargo.toml              # workspace: members, metadata, every dependency version, lints
 deny.toml               # licenses, advisories, bans, sources
-.github/workflows/      # build, lint (+crates), test (+codecov), doc, typos, deny (+daily), deploy (tags)
+.github/workflows/      # build, lint (+crates), test (+codecov), doc, typos, deny (+daily)
 scripts/                # gates.sh, check_crates.py, stress.sh, coverage.sh, measure.py
 examples/               # example config files, fixtures; each one tested (§7.5)
 docs/
@@ -333,7 +333,8 @@ Use the **`tracing`** ecosystem.
 
 ## 6. Errors
 
-- Each library has one error enum (`thiserror`), one variant per failure a caller can act
+- Each library has its error enums (`thiserror`, or `Display` and `Error` written by hand as
+  in this repository), one variant per failure a caller can act
   on. Messages say what was wrong with which input: `cannot read /x/config.toml: ...`, not
   `IO error`.
 - Binaries wrap library errors in their own enum (`#[from]`) and map them to exit codes in
@@ -570,8 +571,8 @@ Docs are part of the change that makes them true:
 - Semantic versioning. Before 1.0, a breaking change bumps the minor version.
 - One version for the workspace, in `[workspace.package]` and in each workspace crate's
   `[workspace.dependencies]` entry.
-- The version is bumped in its own commit before tagging; pushing a `v*` tag runs
-  `.github/workflows/deploy.yml`.
+- The version is bumped in its own commit before tagging. No workflow publishes the tag:
+  [agents/RELEASE.md](agents/RELEASE.md) has the steps.
 
 ---
 

@@ -13,16 +13,19 @@ use std::path::Path;
 use std::sync::Mutex;
 
 #[cfg(feature = "encrypted-storage")]
-use grammers_crypto::aead::{AeadError, SecretKey};
+use grammers_crypto::aead::{AeadError, SecretKey, StretchParams};
 use rusqlite::{Connection, OptionalExtension, params};
+#[cfg(feature = "encrypted-storage")]
+use tracing::warn;
 
 #[cfg(feature = "encrypted-storage")]
 use super::sql_common::{
-    OpenAuthKeyError, open_auth_key, open_peer_hash, seal_auth_key, seal_peer_hash,
+    EncryptionKey, OpenAuthKeyError, decode_params, open_auth_key, open_peer_hash, seal_auth_key,
+    seal_peer_hash,
 };
 use super::sql_common::{
-    PeerSubtype, V1_TABLES, V2_MIGRATIONS, VERSION, decode_peer_info, encode_peer_subtype,
-    restrict_file_permissions,
+    FORGET_OTHER_SELF, HAS_V2_MIGRATIONS, PeerSubtype, V1_TABLES, V2_MIGRATIONS, V3_TABLE, VERSION,
+    decode_peer_info, encode_peer_subtype, restrict_file_permissions,
 };
 use crate::types::{ChannelState, DcOption, PeerId, PeerInfo, UpdateState, UpdatesState};
 use crate::{BoxFuture, DEFAULT_DC, KNOWN_DC_OPTIONS, Session};
@@ -31,7 +34,7 @@ struct Database {
     conn: Connection,
     is_memory: bool,
     #[cfg(feature = "encrypted-storage")]
-    encryption_key: SecretKey,
+    encryption_key: EncryptionKey,
 }
 
 struct Cache {
@@ -64,6 +67,8 @@ pub enum SqliteSessionError {
     AddrParse(AddrParseError),
     Sql(rusqlite::Error),
     InvalidAuthKeyLength(usize),
+    /// The session was created by a newer version of the library.
+    UnsupportedVersion(i64),
     #[cfg(feature = "encrypted-storage")]
     Crypto(AeadError),
 }
@@ -79,6 +84,10 @@ impl fmt::Display for SqliteSessionError {
             SqliteSessionError::InvalidAuthKeyLength(actual) => {
                 write!(f, "invalid auth_key length: expected 256, got {actual}")
             }
+            SqliteSessionError::UnsupportedVersion(version) => write!(
+                f,
+                "session has version {version}, but only up to {VERSION} is supported"
+            ),
             #[cfg(feature = "encrypted-storage")]
             SqliteSessionError::Crypto(err) => write!(f, "session encryption error: {err}"),
         }
@@ -130,6 +139,9 @@ impl Database {
         if user_version == VERSION {
             return Ok(());
         }
+        if user_version > VERSION {
+            return Err(SqliteSessionError::UnsupportedVersion(user_version));
+        }
 
         if user_version == 0 {
             self.migrate_v0_to_v1()?;
@@ -138,6 +150,10 @@ impl Database {
         if user_version == 1 {
             self.migrate_v1_to_v2()?;
             user_version = 2;
+        }
+        if user_version == 2 {
+            self.conn.execute(V3_TABLE, [])?;
+            user_version = 3;
         }
         if user_version == VERSION {
             // Can't bind PRAGMA parameters, but `VERSION` is a compile-time constant.
@@ -158,8 +174,10 @@ impl Database {
 
     fn migrate_v1_to_v2(&mut self) -> Result<(), SqliteSessionError> {
         let tx = self.conn.transaction()?;
-        for ddl in V2_MIGRATIONS {
-            tx.execute(ddl, [])?;
+        if tx.query_row(HAS_V2_MIGRATIONS, [], |row| row.get::<_, i64>(0))? == 0 {
+            for ddl in V2_MIGRATIONS {
+                tx.execute(ddl, [])?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -167,19 +185,34 @@ impl Database {
 
     #[cfg(feature = "encrypted-storage")]
     fn vacuum_if_file(&self) {
-        if !self.is_memory {
-            let _ = self
+        if !self.is_memory
+            && let Err(err) = self
                 .conn
-                .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+                .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+        {
+            warn!(%err, "the session file may still have copies of its previous secrets");
         }
     }
 
     #[cfg(feature = "encrypted-storage")]
-    fn reencrypt_all(
-        &mut self,
-        old_key: &SecretKey,
-        new_key: &SecretKey,
-    ) -> Result<(), SqliteSessionError> {
+    fn load_params(&self) -> Result<Option<StretchParams>, SqliteSessionError> {
+        let params = self
+            .conn
+            .query_row(
+                "SELECT salt, memory_kib, iterations, lanes FROM encryption LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, [row.get(1)?, row.get(2)?, row.get(3)?])),
+            )
+            .optional()?;
+        Ok(params
+            .map(|(salt, numbers)| decode_params(salt, numbers))
+            .transpose()?)
+    }
+
+    /// Changes the key, and encrypts all with it.
+    #[cfg(feature = "encrypted-storage")]
+    fn reencrypt_all(&mut self, new_key: EncryptionKey) -> Result<(), SqliteSessionError> {
+        let old_key = &self.encryption_key;
         let mut dc_rows = Vec::new();
         {
             let mut stmt = self
@@ -191,7 +224,7 @@ impl Database {
             for row in rows {
                 let (dc_id, blob) = row?;
                 let (raw, _) = open_auth_key(old_key, dc_id, &blob)?;
-                let resealed = seal_auth_key(new_key, dc_id, &raw)?;
+                let resealed = seal_auth_key(&new_key, dc_id, &raw)?;
                 dc_rows.push((dc_id, resealed));
             }
         }
@@ -212,12 +245,20 @@ impl Database {
             for row in rows {
                 let (peer_id, plain_hash, sealed_hash) = row?;
                 let hash = open_peer_hash(old_key, peer_id, plain_hash, sealed_hash.as_deref())?;
-                let (new_plain, new_sealed) = seal_peer_hash(new_key, peer_id, hash)?;
+                let (new_plain, new_sealed) = seal_peer_hash(&new_key, peer_id, hash)?;
                 peer_rows.push((peer_id, new_plain, new_sealed));
             }
         }
 
+        let had_secrets = !dc_rows.is_empty() || !peer_rows.is_empty();
         let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM encryption", [])?;
+        if let Some(params) = new_key.params() {
+            tx.execute(
+                "INSERT INTO encryption (salt, memory_kib, iterations, lanes) VALUES (?1, ?2, ?3, ?4)",
+                params![params.salt, params.memory_kib, params.iterations, params.lanes],
+            )?;
+        }
         {
             let mut stmt = tx.prepare("UPDATE dc_option SET auth_key = ?1 WHERE dc_id = ?2")?;
             for (dc_id, blob) in dc_rows {
@@ -232,8 +273,10 @@ impl Database {
             }
         }
         tx.commit()?;
-        self.encryption_key = new_key.clone();
-        self.vacuum_if_file();
+        self.encryption_key = new_key;
+        if had_secrets {
+            self.vacuum_if_file();
+        }
         Ok(())
     }
 
@@ -314,6 +357,42 @@ impl Database {
             Ok(result)
         }
     }
+
+    /// Stores the peer, but keeps what was known about it if the new information lacks it.
+    fn store_peer(&self, peer: PeerInfo) -> Result<(), SqliteSessionError> {
+        let peer = if let Some(mut existing_peer) = self.load_peer(peer.id())? {
+            existing_peer.extend_info(&peer);
+            existing_peer
+        } else {
+            peer
+        };
+        let peer_id = peer.id().bot_api_dialog_id_unchecked();
+        let hash = peer.auth().map(|a| a.hash());
+        let subtype = encode_peer_subtype(&peer);
+        if peer.is_self() {
+            self.conn
+                .prepare_cached(FORGET_OTHER_SELF)?
+                .execute(params![PeerSubtype::UserSelf as i64, peer_id])?;
+        }
+        #[cfg(feature = "encrypted-storage")]
+        {
+            let (plain_hash, sealed_hash) = seal_peer_hash(&self.encryption_key, peer_id, hash)?;
+            self.conn
+                .prepare_cached(
+                    "INSERT OR REPLACE INTO peer_info (peer_id, hash, sealed_hash, subtype) VALUES (?1, ?2, ?3, ?4)",
+                )?
+                .execute(params![peer_id, plain_hash, sealed_hash, subtype])?;
+        }
+        #[cfg(not(feature = "encrypted-storage"))]
+        {
+            self.conn
+                .prepare_cached(
+                    "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
+                )?
+                .execute(params![peer_id, hash, subtype])?;
+        }
+        Ok(())
+    }
 }
 
 impl SqliteSession {
@@ -333,8 +412,11 @@ impl SqliteSession {
     /// Open a connection to the SQLite database at `path` using `ChaCha20-Poly1305`
     /// AEAD encryption for stored auth keys and peer access hashes.
     ///
-    /// If `key` is non-empty and the database contains legacy unencrypted rows,
-    /// they are migrated to encrypted form in-place on open.
+    /// The key can be a passphrase, as Argon2id makes it expensive to guess. This takes about a
+    /// tenth of a second and 64 MiB of memory, but several seconds in builds without optimizations.
+    ///
+    /// If `key` is non-empty and the database has unencrypted rows, or was encrypted by an older
+    /// version without Argon2id, they are converted in-place on open.
     #[cfg(feature = "encrypted-storage")]
     pub async fn open_encrypted<P: AsRef<Path>>(
         path: P,
@@ -350,17 +432,17 @@ impl SqliteSession {
         &self,
         new_key: impl Into<SecretKey>,
     ) -> Result<(), SqliteSessionError> {
-        let new_key = new_key.into();
+        let new_key = EncryptionKey::generate(new_key.into())?;
+        let encrypted = !new_key.is_empty();
         let mut db = self
             .database
             .lock()
             .map_err(|_| SqliteSessionError::Poisoned)?;
-        let old_key = db.encryption_key.clone();
-        db.reencrypt_all(&old_key, &new_key)?;
+        db.reencrypt_all(new_key)?;
         self.cache
             .lock()
             .map_err(|_| SqliteSessionError::Poisoned)?
-            .encrypted = !new_key.is_empty();
+            .encrypted = encrypted;
         Ok(())
     }
 
@@ -390,9 +472,13 @@ impl SqliteSession {
             conn,
             is_memory,
             #[cfg(feature = "encrypted-storage")]
-            encryption_key: encryption_key.clone(),
+            encryption_key: EncryptionKey::new(SecretKey::empty(), None)?,
         };
         db.init()?;
+        #[cfg(feature = "encrypted-storage")]
+        if !encryption_key.is_empty() {
+            db.encryption_key = EncryptionKey::new(encryption_key, db.load_params()?)?;
+        }
 
         let home_dc = db
             .conn
@@ -403,7 +489,7 @@ impl SqliteSession {
             .unwrap_or(DEFAULT_DC);
 
         #[cfg(feature = "encrypted-storage")]
-        let mut needs_encryption_migration = false;
+        let mut needs_encryption_migration = db.encryption_key.is_outdated()?;
 
         let mut dc_options = HashMap::new();
         {
@@ -463,18 +549,20 @@ impl SqliteSession {
                 needs_encryption_migration = true;
             }
             if needs_encryption_migration {
-                let target_key = db.encryption_key.clone();
-                db.reencrypt_all(&target_key, &target_key)?;
+                let passphrase = db.encryption_key.passphrase().clone();
+                db.reencrypt_all(EncryptionKey::generate(passphrase)?)?;
             }
         }
 
+        #[cfg(feature = "encrypted-storage")]
+        let encrypted = !db.encryption_key.is_empty();
         Ok(SqliteSession {
             database: Mutex::new(db),
             cache: Mutex::new(Cache {
                 home_dc,
                 dc_options,
                 #[cfg(feature = "encrypted-storage")]
-                encrypted: !encryption_key.is_empty(),
+                encrypted,
             }),
         })
     }
@@ -576,85 +664,19 @@ impl Session for SqliteSession {
     }
 
     fn cache_peer(&self, peer: PeerInfo) -> BoxFuture<'_, Result<(), SqliteSessionError>> {
+        self.cache_peers(vec![peer])
+    }
+
+    fn cache_peers(&self, peers: Vec<PeerInfo>) -> BoxFuture<'_, Result<(), SqliteSessionError>> {
         Box::pin(async move {
             let db = self
                 .database
                 .lock()
                 .map_err(|_| SqliteSessionError::Poisoned)?;
-            let peer = if let Some(mut existing_peer) = db.load_peer(peer.id())? {
-                existing_peer.extend_info(&peer);
-                existing_peer
-            } else {
-                peer
-            };
-            let peer_id = peer.id().bot_api_dialog_id_unchecked();
-            let hash = peer.auth().map(|a| a.hash());
-            let subtype = encode_peer_subtype(&peer);
-            #[cfg(feature = "encrypted-storage")]
-            {
-                let (plain_hash, sealed_hash) = seal_peer_hash(&db.encryption_key, peer_id, hash)?;
-                db.conn.execute(
-                    "INSERT OR REPLACE INTO peer_info (peer_id, hash, sealed_hash, subtype) VALUES (?1, ?2, ?3, ?4)",
-                    params![peer_id, plain_hash, sealed_hash, subtype],
-                )?;
-            }
-            #[cfg(not(feature = "encrypted-storage"))]
-            {
-                db.conn.execute(
-                    "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
-                    params![peer_id, hash, subtype],
-                )?;
-            }
-            Ok(())
-        })
-    }
-
-    fn cache_peers(&self, peers: Vec<PeerInfo>) -> BoxFuture<'_, Result<(), SqliteSessionError>> {
-        Box::pin(async move {
-            let mut db = self
-                .database
-                .lock()
-                .map_err(|_| SqliteSessionError::Poisoned)?;
-            let mut extended_peers = Vec::with_capacity(peers.len());
+            // Can be unchecked because nothing else uses the connection while it's locked.
+            let tx = db.conn.unchecked_transaction()?;
             for peer in peers {
-                let merged = if let Some(mut existing) = db.load_peer(peer.id())? {
-                    existing.extend_info(&peer);
-                    existing
-                } else {
-                    peer
-                };
-                extended_peers.push(merged);
-            }
-
-            #[cfg(feature = "encrypted-storage")]
-            let key = db.encryption_key.clone();
-            let tx = db.conn.transaction()?;
-            {
-                #[cfg(feature = "encrypted-storage")]
-                {
-                    let mut stmt = tx.prepare(
-                        "INSERT OR REPLACE INTO peer_info (peer_id, hash, sealed_hash, subtype) VALUES (?1, ?2, ?3, ?4)",
-                    )?;
-                    for peer in extended_peers {
-                        let peer_id = peer.id().bot_api_dialog_id_unchecked();
-                        let hash = peer.auth().map(|a| a.hash());
-                        let (plain_hash, sealed_hash) = seal_peer_hash(&key, peer_id, hash)?;
-                        let subtype = encode_peer_subtype(&peer);
-                        stmt.execute(params![peer_id, plain_hash, sealed_hash, subtype])?;
-                    }
-                }
-                #[cfg(not(feature = "encrypted-storage"))]
-                {
-                    let mut stmt = tx.prepare(
-                        "INSERT OR REPLACE INTO peer_info (peer_id, hash, subtype) VALUES (?1, ?2, ?3)",
-                    )?;
-                    for peer in extended_peers {
-                        let peer_id = peer.id().bot_api_dialog_id_unchecked();
-                        let hash = peer.auth().map(|a| a.hash());
-                        let subtype = encode_peer_subtype(&peer);
-                        stmt.execute(params![peer_id, hash, subtype])?;
-                    }
-                }
+                db.store_peer(peer)?;
             }
             tx.commit()?;
             Ok(())

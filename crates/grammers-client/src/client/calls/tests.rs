@@ -7,7 +7,7 @@
 // except according to those terms.
 
 use grammers_session::types::{PeerAuth, PeerId, PeerRef};
-use grammers_tl_types as tl;
+use grammers_tl_types::{self as tl, Deserializable, Serializable};
 
 use super::{
     CallDiscardReason, CallProtocol, GroupCallInfo, GroupCallJoinOptions, GroupCallParticipantInfo,
@@ -204,6 +204,18 @@ fn group_call_decoding_and_tde2e_join_request() {
         id: PeerId::user(99).expect("valid user"),
         auth: PeerAuth::from_hash(0),
     };
+    let mut without_block = opts.clone();
+    without_block.block = None;
+    let req = build_join_group_call_request(
+        GroupCallRef::Slug("conf".to_owned()),
+        join_as,
+        without_block,
+    );
+    assert_eq!(
+        tl::functions::phone::JoinGroupCall::from_boxed_bytes(&req.to_bytes()).as_ref(),
+        Ok(&req)
+    );
+
     let req = build_join_group_call_request(GroupCallRef::Slug("conf".to_owned()), join_as, opts);
     assert!(req.muted);
     assert_eq!(req.public_key, Some([0x11; 32]));

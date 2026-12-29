@@ -14,6 +14,8 @@
 //! [MTProto transports]: https://core.telegram.org/mtproto#mtproto-transport
 
 mod abridged;
+#[cfg(feature = "fake-tls")]
+pub mod fake_tls;
 mod full;
 mod intermediate;
 mod obfuscated;

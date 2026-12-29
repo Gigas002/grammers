@@ -22,9 +22,15 @@ use super::Client;
 pub struct DialogFolder {
     pub id: i32,
     pub title: String,
+    /// Formatting of the title, such as custom emoji.
+    pub title_entities: Vec<tl::enums::MessageEntity>,
+    /// Whether the custom emoji in the title are not animated.
+    pub title_noanimate: bool,
     pub emoticon: Option<String>,
     pub color: Option<i32>,
     pub is_chatlist: bool,
+    /// Whether there are links to share the folder, if it's a chatlist.
+    pub has_my_invites: bool,
     pub contacts: bool,
     pub non_contacts: bool,
     pub groups: bool,
@@ -48,9 +54,12 @@ impl DialogFolder {
                 Some(Self {
                     id: f.id,
                     title: t.text,
+                    title_entities: t.entities,
+                    title_noanimate: f.title_noanimate,
                     emoticon: f.emoticon,
                     color: f.color,
                     is_chatlist: false,
+                    has_my_invites: false,
                     contacts: f.contacts,
                     non_contacts: f.non_contacts,
                     groups: f.groups,
@@ -69,9 +78,12 @@ impl DialogFolder {
                 Some(Self {
                     id: c.id,
                     title: t.text,
+                    title_entities: t.entities,
+                    title_noanimate: c.title_noanimate,
                     emoticon: c.emoticon,
                     color: c.color,
                     is_chatlist: true,
+                    has_my_invites: c.has_my_invites,
                     contacts: false,
                     non_contacts: false,
                     groups: false,
@@ -92,14 +104,14 @@ impl DialogFolder {
     pub fn into_raw(self) -> tl::enums::DialogFilter {
         let title = tl::types::TextWithEntities {
             text: self.title,
-            entities: Vec::new(),
+            entities: self.title_entities,
         }
         .into();
 
         if self.is_chatlist {
             tl::types::DialogFilterChatlist {
-                has_my_invites: false,
-                title_noanimate: false,
+                has_my_invites: self.has_my_invites,
+                title_noanimate: self.title_noanimate,
                 id: self.id,
                 title,
                 emoticon: self.emoticon,
@@ -118,7 +130,7 @@ impl DialogFolder {
                 exclude_muted: self.exclude_muted,
                 exclude_read: self.exclude_read,
                 exclude_archived: self.exclude_archived,
-                title_noanimate: false,
+                title_noanimate: self.title_noanimate,
                 id: self.id,
                 title,
                 emoticon: self.emoticon,

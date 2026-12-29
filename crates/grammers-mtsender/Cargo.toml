@@ -13,7 +13,7 @@ categories = ["api-bindings", "network-programming"]
 default = ["os-info", "locate-locale"]
 os-info = ["dep:os_info"]
 locate-locale = ["dep:locate-locale"]
-proxy = ["dep:tokio-socks", "dep:url", "dep:base64"]
+proxy = ["dep:base64", "dep:tokio-socks", "dep:url", "grammers-mtproto/fake-tls"]
 scheduler = []
 
 [dependencies]
@@ -38,6 +38,7 @@ tokio-socks = { workspace = true, optional = true }
 url = { workspace = true, optional = true }
 
 [dev-dependencies]
+grammers-crypto = { workspace = true, features = ["fake-tls"] }
 socks5-server.workspace = true
 tracing-subscriber.workspace = true
 

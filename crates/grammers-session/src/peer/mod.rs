@@ -224,16 +224,14 @@ impl PeerId {
 
     /// Peer kind.
     pub fn kind(self) -> PeerKind {
-        if 1 <= self.0 && self.0 <= 0xffffffffff || self.0 == SELF_USER_ID.0 {
+        // Some identifiers are created without being checked, because they come from Telegram.
+        // It may start using more of them, so those out of the known ranges can't be a panic.
+        if self.0 >= 0 {
             PeerKind::User
-        } else if -999999999999 <= self.0 && self.0 <= -1 {
+        } else if self.0 > EMPTY_CHAT_ID {
             PeerKind::Chat
-        } else if -1997852516352 <= self.0 && self.0 <= -1000000000001
-            || (-4000000000000 <= self.0 && self.0 <= -2002147483649)
-        {
-            PeerKind::Channel
         } else {
-            unreachable!()
+            PeerKind::Channel
         }
     }
 
@@ -346,6 +344,17 @@ impl PeerInfo {
             PeerInfo::Chat { .. } => Some(PeerAuth::default()),
             PeerInfo::Channel { auth, .. } => *auth,
         }
+    }
+
+    /// Returns `true` if this is known to be the logged-in user.
+    pub(crate) fn is_self(&self) -> bool {
+        matches!(
+            self,
+            PeerInfo::User {
+                is_self: Some(true),
+                ..
+            }
+        )
     }
 
     /// Updates self with any new information contained in the other info.

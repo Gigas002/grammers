@@ -52,6 +52,16 @@ fn global_privacy_and_notify_settings_roundtrip() {
         new_noncontact_peers_require_premium: false,
         display_gifts_button: true,
         noncontact_peers_paid_stars: Some(50),
+        disallowed_gifts: Some(
+            tl::types::DisallowedGiftsSettings {
+                disallow_unlimited_stargifts: true,
+                disallow_limited_stargifts: false,
+                disallow_unique_stargifts: true,
+                disallow_premium_gifts: false,
+                disallow_stargifts_from_channels: true,
+            }
+            .into(),
+        ),
     };
     let raw: tl::enums::GlobalPrivacySettings = cfg.clone().into();
     assert_eq!(GlobalPrivacyConfig::from(raw), cfg);
@@ -62,6 +72,8 @@ fn global_privacy_and_notify_settings_roundtrip() {
         mute_until: Some(i32::MAX),
         stories_muted: Some(true),
         stories_hide_sender: Some(false),
+        sound: Some(NotificationSound::Saved(1)),
+        stories_sound: None,
     };
     let raw_input: tl::enums::InputPeerNotifySettings = notify.into();
     let tl::enums::InputPeerNotifySettings::Settings(s) = raw_input;

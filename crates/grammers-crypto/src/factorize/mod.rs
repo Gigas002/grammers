@@ -32,7 +32,37 @@ fn modpow(mut n: u128, mut e: u128, m: u128) -> u128 {
     result
 }
 
-/// Factorize the given number into its two prime factors.
+/// Primes tried by plain division first.
+///
+/// This is cheap, and leaves only numbers large enough for the steps used by the search below.
+const SMALL_PRIMES: [u64; 12] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
+
+/// Deterministic Miller-Rabin: these bases are enough for every 64-bit number.
+///
+/// The number must be odd and greater than all of the [`SMALL_PRIMES`].
+fn is_prime(n: u64) -> bool {
+    let n = n as u128;
+    let s = (n - 1).trailing_zeros();
+    let d = (n - 1) >> s;
+    SMALL_PRIMES.iter().all(|&base| {
+        let mut x = modpow(base as u128, d, n);
+        if x == 1 || x == n - 1 {
+            return true;
+        }
+        for _ in 1..s {
+            x = (x * x) % n;
+            if x == n - 1 {
+                return true;
+            }
+        }
+        false
+    })
+}
+
+/// Factorize the given number into two factors greater than one, the smallest one first.
+///
+/// Returns `None` if there are no such factors (the number is prime, zero or one). This function
+/// always finishes, no matter the input, so it can be used with untrusted numbers.
 ///
 /// The algorithm here is a faster variant of [Pollard's rho algorithm],
 /// published by [Richard Brent], based on
@@ -41,7 +71,20 @@ fn modpow(mut n: u128, mut e: u128, m: u128) -> u128 {
 /// Pollard's rho algorithm: <https://en.wikipedia.org/wiki/Pollard%27s_rho_algorithm>
 /// Richard Brent: <https://maths-people.anu.edu.au/~brent/pd/rpb051i.pdf>
 #[allow(clippy::many_single_char_names)]
-pub fn factorize(pq: u64) -> (u64, u64) {
+pub fn factorize(pq: u64) -> Option<(u64, u64)> {
+    if pq < 4 {
+        return None;
+    }
+    if let Some(p) = SMALL_PRIMES.into_iter().find(|&p| pq.is_multiple_of(p)) {
+        let q = pq / p;
+        return (q > 1).then_some((p.min(q), p.max(q)));
+    }
+    // The search would never end for a prime (nothing below 41 is left, so all primes under
+    // 41 * 41 have to be caught here too).
+    if pq < 41 * 41 || is_prime(pq) {
+        return None;
+    }
+
     const ATTEMPTS: [u64; 5] = [43, 47, 53, 59, 61];
     for attempt in ATTEMPTS {
         // > Note that this algorithm may not find the factors and will return failure for composite n.
@@ -51,17 +94,13 @@ pub fn factorize(pq: u64) -> (u64, u64) {
         let c = attempt * (pq / 103);
         let (p, q) = factorize_with_param(pq, c);
         if p != 1 {
-            return (p, q);
+            return Some((p, q));
         }
     }
-    panic!("failed to factorize in a fixed amount of attempts")
+    None
 }
 
 fn factorize_with_param(pq: u64, c: u64) -> (u64, u64) {
-    if pq.is_multiple_of(2) {
-        return (2, pq / 2);
-    }
-
     let pq = pq as u128;
     fn abs_sub(a: u128, b: u128) -> u128 {
         a.max(b) - a.min(b)

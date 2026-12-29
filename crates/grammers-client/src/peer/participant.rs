@@ -9,6 +9,7 @@
 use grammers_session::types::PeerId;
 use grammers_tl_types as tl;
 use jiff::Timestamp;
+use tracing::warn;
 
 use super::{Peer, PeerMap, Permissions, Restrictions};
 use crate::{peer::User, utils};
@@ -62,11 +63,12 @@ pub enum Role {
     Left(Left),
 }
 
-/// User and their role within the group or channel.
+/// Member of a group or channel, and their role in it.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Participant {
-    pub user: User,
+    /// Who it is. Usually a user, but channels can be banned from groups as well.
+    pub peer: Peer,
     pub role: Role,
 }
 
@@ -145,37 +147,46 @@ impl Banned {
 }
 
 impl Participant {
+    /// The user, unless the participant is a channel or group.
+    pub fn user(&self) -> Option<&User> {
+        match &self.peer {
+            Peer::User(user) => Some(user),
+            _ => None,
+        }
+    }
+
+    /// Returns `None` if there's no information about the participant.
     pub(crate) fn from_raw_channel(
         peers: &mut PeerMap,
         participant: tl::enums::ChannelParticipant,
-    ) -> Self {
+    ) -> Option<Self> {
         use tl::enums::ChannelParticipant as P;
 
-        match participant {
-            P::Participant(p) => Self {
-                user: peers.take_user(p.user_id).unwrap(),
-                role: Role::User(Normal {
+        let (peer_id, role) = match participant {
+            P::Participant(p) => (
+                PeerId::user_unchecked(p.user_id),
+                Role::User(Normal {
                     date: p.date,
                     inviter_id: None,
                 }),
-            },
-            P::ParticipantSelf(p) => Self {
-                user: peers.take_user(p.user_id).unwrap(),
-                role: Role::User(Normal {
+            ),
+            P::ParticipantSelf(p) => (
+                PeerId::user_unchecked(p.user_id),
+                Role::User(Normal {
                     date: p.date,
                     inviter_id: Some(p.inviter_id),
                 }),
-            },
-            P::Creator(p) => Self {
-                user: peers.take_user(p.user_id).unwrap(),
-                role: Role::Creator(Creator {
+            ),
+            P::Creator(p) => (
+                PeerId::user_unchecked(p.user_id),
+                Role::Creator(Creator {
                     permissions: Permissions::from_raw(p.admin_rights.into()),
                     rank: p.rank,
                 }),
-            },
-            P::Admin(p) => Self {
-                user: peers.take_user(p.user_id).unwrap(),
-                role: Role::Admin(Admin {
+            ),
+            P::Admin(p) => (
+                PeerId::user_unchecked(p.user_id),
+                Role::Admin(Admin {
                     can_edit: p.can_edit,
                     inviter_id: p.inviter_id,
                     promoted_by: Some(p.promoted_by),
@@ -183,53 +194,46 @@ impl Participant {
                     permissions: Permissions::from_raw(p.admin_rights.into()),
                     rank: p.rank,
                 }),
-            },
-            P::Banned(p) => Self {
-                user: match peers.take(PeerId::from(p.peer.clone())).unwrap() {
-                    Peer::User(user) => user,
-                    _ => todo!("figure out how to deal with non-user being banned"),
-                },
-                role: Role::Banned(Banned {
+            ),
+            P::Banned(p) => (
+                PeerId::from(p.peer),
+                Role::Banned(Banned {
                     left: p.left,
                     kicked_by: p.kicked_by,
                     date: p.date,
                     restrictions: Restrictions::from_raw(p.banned_rights.into()),
                 }),
-            },
-            P::Left(p) => Self {
-                user: match peers.take(PeerId::from(p.peer.clone())).unwrap() {
-                    Peer::User(user) => user,
-                    _ => todo!("figure out how to deal with non-user leaving"),
-                },
-                role: Role::Left(Left {}),
-            },
-        }
+            ),
+            P::Left(p) => (PeerId::from(p.peer), Role::Left(Left {})),
+        };
+        Self::new(peers, peer_id, role)
     }
 
+    /// Returns `None` if there's no information about the participant.
     pub(crate) fn from_raw_chat(
         peers: &mut PeerMap,
         participant: tl::enums::ChatParticipant,
-    ) -> Self {
+    ) -> Option<Self> {
         use tl::enums::ChatParticipant as P;
 
-        match participant {
-            P::Participant(p) => Self {
-                user: peers.take_user(p.user_id).unwrap(),
-                role: Role::User(Normal {
+        let (user_id, role) = match participant {
+            P::Participant(p) => (
+                p.user_id,
+                Role::User(Normal {
                     date: p.date,
                     inviter_id: Some(p.inviter_id),
                 }),
-            },
-            P::Creator(p) => Self {
-                user: peers.take_user(p.user_id).unwrap(),
-                role: Role::Creator(Creator {
+            ),
+            P::Creator(p) => (
+                p.user_id,
+                Role::Creator(Creator {
                     permissions: Permissions::new_full(),
                     rank: None,
                 }),
-            },
-            P::Admin(p) => Self {
-                user: peers.take_user(p.user_id).unwrap(),
-                role: Role::Admin(Admin {
+            ),
+            P::Admin(p) => (
+                p.user_id,
+                Role::Admin(Admin {
                     can_edit: true,
                     inviter_id: Some(p.inviter_id),
                     promoted_by: None,
@@ -237,7 +241,16 @@ impl Participant {
                     permissions: Permissions::new_full(),
                     rank: None,
                 }),
-            },
-        }
+            ),
+        };
+        Self::new(peers, PeerId::user_unchecked(user_id), role)
+    }
+
+    fn new(peers: &mut PeerMap, peer_id: PeerId, role: Role) -> Option<Self> {
+        let Some(peer) = peers.take(peer_id) else {
+            warn!(?peer_id, ?role, "skipping participant without information");
+            return None;
+        };
+        Some(Self { peer, role })
     }
 }

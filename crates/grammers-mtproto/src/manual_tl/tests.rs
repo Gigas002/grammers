@@ -31,3 +31,43 @@ fn gzip_decompress() {
     let gzip = GzipPacked::from_bytes(gzipped).unwrap();
     assert_eq!(gzip.decompress().unwrap().len(), 984);
 }
+
+fn message_with_len(len: i32, body: usize) -> Vec<u8> {
+    let mut buffer = 1i64.to_le_bytes().to_vec();
+    buffer.extend_from_slice(&1i32.to_le_bytes());
+    buffer.extend_from_slice(&len.to_le_bytes());
+    buffer.resize(buffer.len() + body, 0);
+    buffer
+}
+
+// The size limit of requests was asserted on answers too, so a 1 MiB part of a file (the
+// largest that can be asked for) panicked.
+#[test]
+fn message_body_can_be_larger_than_a_request() {
+    let len = 1024 * 1024 + 24;
+    let message = Message::from_bytes(&message_with_len(len as i32, len)).unwrap();
+    assert_eq!(message.body.len(), len);
+}
+
+// These lengths were asserted, which panicked instead of closing the connection.
+#[test]
+fn invalid_message_and_container_lengths_are_errors() {
+    for len in [-1, i32::MIN, 9] {
+        assert!(Message::from_bytes(&message_with_len(len, 8)).is_err());
+    }
+
+    let mut container = MessageContainer::CONSTRUCTOR_ID.to_le_bytes().to_vec();
+    container.extend_from_slice(&(-1i32).to_le_bytes());
+    assert!(MessageContainer::from_bytes(&container).is_err());
+}
+
+// The unpacked size had no limit, and 250 KB of packed data are enough for 256 MB.
+#[test]
+fn decompress_stops_at_the_size_limit() {
+    let packed = GzipPacked::new(&[0; 1000]);
+    assert_eq!(packed.decompress_up_to(1000), Ok(vec![0; 1000]));
+    assert_eq!(
+        packed.decompress_up_to(999),
+        Err(mtp::DeserializeError::DecompressionFailed)
+    );
+}

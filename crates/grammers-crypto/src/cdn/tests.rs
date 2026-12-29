@@ -35,6 +35,32 @@ fn aes_ctr_offset_decryption_matches_contiguous_stream() {
     assert_eq!(second_half, plaintext[2048..]);
 }
 
+// The number of the block was added to the initialization vector, but it has to replace its last 4
+// bytes. Any file with something else in them failed its verification.
+#[test]
+fn block_number_replaces_the_end_of_the_iv() {
+    let key = [0x11; 32];
+    // From `openssl enc -aes-256-ctr`, with vectors that end in 0 and 128.
+    for (offset, keystream) in [
+        (0, 0xf7556807e4dff9824680f697d02a8e3d_u128),
+        (2048, 0x4a8cd2422754b5e6da53ae165ba71357),
+    ] {
+        for end in [0, 1, u32::MAX] {
+            let mut iv = [0x22; 16];
+            iv[12..].copy_from_slice(&end.to_be_bytes());
+            let mut data = [0; 16];
+            decrypt_cdn_chunk(&key, &iv, offset, &mut data).unwrap();
+            assert_eq!(data, keystream.to_be_bytes(), "at {offset} with {end}");
+        }
+    }
+
+    let too_large = 16 << 32;
+    assert_eq!(
+        decrypt_cdn_chunk(&key, &[0; 16], too_large, &mut []),
+        Err(CdnError::UnalignedOffset(too_large))
+    );
+}
+
 #[test]
 fn decrypt_and_verify_passes_for_valid_multi_block_chunk() {
     let key = [0x33u8; 32];

@@ -6,29 +6,80 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use tokio::io::AsyncWriteExt;
+use std::io;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-pub use tokio::net::tcp::{ReadHalf, WriteHalf};
+use tokio::net::tcp::{ReadHalf, WriteHalf};
 use tracing::info;
 
 use super::ServerAddr;
+#[cfg(feature = "proxy")]
+use super::fake_tls::{self, RecordReader, RecordWriter, Records};
 
-pub enum NetStream {
+pub(crate) enum NetStream {
     Tcp(TcpStream),
     #[cfg(feature = "proxy")]
     ProxySocks5(tokio_socks::tcp::Socks5Stream<TcpStream>),
+    /// With a proxy that imitates a website.
+    #[cfg(feature = "proxy")]
+    FakeTls(TcpStream, Records),
+}
+
+/// What to read from. Dropping the future of a call doesn't lose anything.
+pub(crate) enum NetReader<'a> {
+    Plain(ReadHalf<'a>),
+    #[cfg(feature = "proxy")]
+    FakeTls(ReadHalf<'a>, &'a mut RecordReader),
+}
+
+/// What to write to. If the future of a call is dropped, the next one has to have the same data.
+pub(crate) enum NetWriter<'a> {
+    Plain(WriteHalf<'a>),
+    #[cfg(feature = "proxy")]
+    FakeTls(WriteHalf<'a>, &'a mut RecordWriter),
+}
+
+impl NetReader<'_> {
+    pub(crate) async fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(stream) => stream.read(buffer).await,
+            #[cfg(feature = "proxy")]
+            Self::FakeTls(stream, records) => records.read(stream, buffer).await,
+        }
+    }
+}
+
+impl NetWriter<'_> {
+    pub(crate) async fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Plain(stream) => stream.write(data).await,
+            #[cfg(feature = "proxy")]
+            Self::FakeTls(stream, records) => records.write(stream, data).await,
+        }
+    }
 }
 
 impl NetStream {
-    pub(crate) fn split(&mut self) -> (ReadHalf<'_>, WriteHalf<'_>) {
-        match self {
+    pub(crate) fn split(&mut self) -> (NetReader<'_>, NetWriter<'_>) {
+        let (reader, writer) = match self {
             Self::Tcp(stream) => stream.split(),
             #[cfg(feature = "proxy")]
             Self::ProxySocks5(stream) => stream.split(),
-        }
+            #[cfg(feature = "proxy")]
+            Self::FakeTls(stream, records) => {
+                let (reader, writer) = stream.split();
+                let (record_reader, record_writer) = records.split();
+                return (
+                    NetReader::FakeTls(reader, record_reader),
+                    NetWriter::FakeTls(writer, record_writer),
+                );
+            }
+        };
+        (NetReader::Plain(reader), NetWriter::Plain(writer))
     }
 
-    pub(crate) async fn connect(addr: &ServerAddr) -> Result<Self, std::io::Error> {
+    pub(crate) async fn connect(addr: &ServerAddr) -> io::Result<Self> {
         info!("connecting...");
         match addr {
             ServerAddr::Tcp { address } => {
@@ -47,18 +98,14 @@ impl NetStream {
     async fn connect_proxy_stream(
         addr: &std::net::SocketAddr,
         proxy_url: &str,
-    ) -> Result<NetStream, std::io::Error> {
-        use std::io::{self, ErrorKind};
+    ) -> io::Result<NetStream> {
+        use std::io::ErrorKind;
 
         let proxy = url::Url::parse(proxy_url)
             .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
 
         if super::mtproxy::is_mtproxy_parsed(&proxy) {
-            let spec = super::mtproxy::parse_url(&proxy)?;
-            let proxy_addr = resolve_proxy_host(&spec.host, spec.port).await?;
-            let stream = TcpStream::connect(proxy_addr).await?;
-            let _ = stream.set_nodelay(true);
-            return Ok(NetStream::Tcp(stream));
+            return Self::connect_mtproxy(&super::mtproxy::parse_url(&proxy)?).await;
         }
 
         let scheme = proxy.scheme();
@@ -116,9 +163,25 @@ impl NetStream {
         }
     }
 
-    pub(crate) async fn disconnect(&mut self) -> std::io::Result<()> {
+    /// Connects to an MTProto proxy, and says to it what its secret needs.
+    #[cfg(feature = "proxy")]
+    pub(super) async fn connect_mtproxy(spec: &super::mtproxy::MtProxySpec) -> io::Result<Self> {
+        let proxy_addr = resolve_proxy_host(&spec.host, spec.port).await?;
+        let mut stream = TcpStream::connect(proxy_addr).await?;
+        let _ = stream.set_nodelay(true);
+        let secret = &spec.secret;
+        let Some(domain) = secret.domain() else {
+            return Ok(Self::Tcp(stream));
+        };
+        fake_tls::handshake(&mut stream, domain, &secret.key).await?;
+        Ok(Self::FakeTls(stream, Records::default()))
+    }
+
+    pub(crate) async fn disconnect(&mut self) -> io::Result<()> {
         match self {
             Self::Tcp(stream) => stream.shutdown().await,
+            #[cfg(feature = "proxy")]
+            Self::FakeTls(stream, _) => stream.shutdown().await,
             #[cfg(feature = "proxy")]
             Self::ProxySocks5(stream) => stream.shutdown().await,
         }
@@ -126,11 +189,8 @@ impl NetStream {
 }
 
 #[cfg(feature = "proxy")]
-pub(crate) async fn resolve_proxy_host(
-    host: &str,
-    port: u16,
-) -> std::io::Result<std::net::SocketAddr> {
-    use std::io::{self, ErrorKind};
+pub(crate) async fn resolve_proxy_host(host: &str, port: u16) -> io::Result<std::net::SocketAddr> {
+    use std::io::ErrorKind;
     use std::net::{IpAddr, SocketAddr};
 
     let host = host

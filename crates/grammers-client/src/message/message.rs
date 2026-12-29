@@ -68,13 +68,13 @@ impl Message {
                 out: updates.out,
                 mentioned: false,
                 media_unread: false,
-                silent: input.silent,
+                silent: input.options.silent,
                 post: false, // TODO true if sent to broadcast channel
                 from_scheduled: false,
                 legacy: false,
                 edit_hide: false,
                 pinned: false,
-                noforwards: false, // TODO true if channel has noforwads?
+                noforwards: input.options.protected, // TODO true if channel has noforwads?
                 video_processing_pending: false,
                 paid_suggested_post_stars: false,
                 invert_media: input.invert_media,
@@ -86,26 +86,7 @@ impl Message {
                 saved_peer_id: None,
                 fwd_from: None,
                 via_bot_id: None,
-                reply_to: input.reply_to.map(|reply_to_msg_id| {
-                    tl::types::MessageReplyHeader {
-                        reply_to_scheduled: false,
-                        forum_topic: false,
-                        quote: false,
-                        reply_to_ephemeral: false,
-                        reply_to_msg_id: Some(reply_to_msg_id),
-                        reply_to_peer_id: None,
-                        reply_from: None,
-                        reply_media: None,
-                        reply_to_top_id: None,
-                        quote_text: None,
-                        quote_entities: None,
-                        quote_offset: None,
-                        todo_item_id: None,
-                        poll_option: None,
-                        quote_rich: None,
-                    }
-                    .into()
-                }),
+                reply_to: input.options.reply_header(),
                 date: updates.date,
                 message: input.text,
                 media: updates.media,
@@ -706,7 +687,9 @@ impl Message {
         &self,
         mut medias: Vec<InputMedia>,
     ) -> Result<Vec<Option<Self>>, InvocationError> {
-        medias.first_mut().unwrap().reply_to = Some(self.id());
+        if let Some(first) = medias.first_mut() {
+            first.reply_to = Some(self.id().into());
+        }
         self.client
             .send_album(
                 self.peer_ref()
@@ -724,7 +707,7 @@ impl Message {
     pub async fn forward_to<C: Into<PeerRef>>(&self, chat: C) -> Result<Self, InvocationError> {
         // TODO return `Message`
         // When forwarding a single message, if it fails, Telegram should respond with RPC error.
-        // If it succeeds we will have the single forwarded message present which we can unwrap.
+        // If it succeeds we should have the single forwarded message present.
         self.client
             .forward_messages(
                 chat,
@@ -733,8 +716,12 @@ impl Message {
                     .await?
                     .ok_or(InvocationError::Dropped(NO_PEER_REF_REASON))?,
             )
-            .await
-            .map(|mut msgs| msgs.pop().unwrap().unwrap())
+            .await?
+            .pop()
+            .flatten()
+            .ok_or(InvocationError::Dropped(
+                "the response does not have the forwarded message",
+            ))
     }
 
     /// Edit this message to change its text or media.
@@ -829,10 +816,9 @@ impl Message {
     /// No changes will be made to the message if it fails to be fetched.
     ///
     /// Shorthand for `Client::get_messages_by_id`.
-    pub async fn refetch(&self) -> Result<(), InvocationError> {
-        // When fetching a single message, if it fails, Telegram should respond with RPC error.
-        // If it succeeds we will have the single message present which we can unwrap.
-        self.client
+    pub async fn refetch(&mut self) -> Result<(), InvocationError> {
+        let message = self
+            .client
             .get_messages_by_id(
                 self.peer_ref()
                     .await?
@@ -841,9 +827,11 @@ impl Message {
             )
             .await?
             .pop()
-            .unwrap()
-            .unwrap();
-        todo!("actually mutate self after get_messages_by_id returns `Message`")
+            .flatten()
+            .filter(|message| !matches!(message.raw, tl::enums::Message::Empty(_)))
+            .ok_or(InvocationError::Dropped("the message no longer exists"))?;
+        *self = message;
+        Ok(())
     }
 
     /// Download the message media in this message if applicable.

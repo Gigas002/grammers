@@ -20,6 +20,8 @@ use crate::net::proxy::ProxyPool;
 
 const DEFAULT_LOCALE: &str = "en";
 
+const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
 type TransportFactory = dyn Fn() -> Box<dyn Transport + Send> + Send + Sync;
 
 /// Connection parameters used whenever a new connection is initialized.
@@ -52,6 +54,7 @@ pub struct ConnectionParams {
     /// - `socks5://[username:password@]host:port` (and `socks5h://`)
     /// - `http://[username:password@]host:port` (HTTP `CONNECT` tunnel)
     /// - `mtproto://secret@host:port`, `mtproxy://host:port?secret=...`, `tg://proxy?server=...&port=...&secret=...`
+    ///   (the connections imitate TLS if the secret starts with `ee`, and then the clock has to be right)
     ///
     /// Both a host and port must be provided. If a domain is used for the host, its address will be looked up,
     /// and the first IP address found will be used.
@@ -69,6 +72,10 @@ pub struct ConnectionParams {
     /// When `true`, automatically falls back to the alternate IP family (IPv6 -> IPv4
     /// or IPv4 -> IPv6) if the preferred family fails with an I/O error.
     pub ipv6_fallback: bool,
+
+    /// How long connecting to an address may take, including the generation of the
+    /// Authorization Key when there is none, before trying the next address or failing.
+    pub connect_timeout: Duration,
 
     /// The retry policy to use when encountering errors after invoking a request.
     pub retry_policy: Box<dyn RetryPolicy>,
@@ -180,6 +187,7 @@ impl Default for ConnectionParams {
             proxy_url: None,
             #[cfg(feature = "proxy")]
             proxy_pool: None,
+            connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             retry_policy: Box::new(super::AutoSleep::default()),
             updates_channel_capacity: NonZeroUsize::new(100).unwrap(),
             transport: Box::new(|| Box::new(transport::Full::new())),

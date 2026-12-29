@@ -444,8 +444,12 @@ pub struct GroupCallJoinOptions {
     pub video_stopped: bool,
     pub invite_hash: Option<String>,
     /// Optional 32-byte Ed25519 public key for `tde2e`-encrypted conference calls.
+    ///
+    /// Only used together with `block`.
     pub public_key: Option<[u8; 32]>,
     /// Optional initial `tde2e` blockchain block adding this participant.
+    ///
+    /// Only used together with `public_key`.
     pub block: Option<Vec<u8>>,
     /// WebRTC SDP/ICE parameters JSON (`DataJSON`).
     pub params_json: String,
@@ -503,14 +507,16 @@ pub(crate) fn build_join_group_call_request(
     join_as: PeerRef,
     options: GroupCallJoinOptions,
 ) -> tl::functions::phone::JoinGroupCall {
+    // Both must be present if one is.
+    let (public_key, block) = options.public_key.zip(options.block).unzip();
     tl::functions::phone::JoinGroupCall {
         muted: options.muted,
         video_stopped: options.video_stopped,
         call: call.into(),
         join_as: join_as.into(),
         invite_hash: options.invite_hash,
-        public_key: options.public_key,
-        block: options.block,
+        public_key,
+        block,
         params: tl::types::DataJson {
             data: options.params_json,
         }

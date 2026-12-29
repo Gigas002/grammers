@@ -13,8 +13,8 @@ use crate::{DEFAULT_DC, KNOWN_DC_OPTIONS, Session};
 
 /// In-memory representation of the entire [`Session`] state.
 ///
-/// This type can be used for conversions `From` any [`Session`],
-/// and be [`SessionData::import_to`] any other [`Session`].
+/// This type can be used to create a [`MemorySession`](crate::storages::MemorySession), and to
+/// [`SessionData::import_to`] any other [`Session`].
 pub struct SessionData {
     /// The identifier of the datacenter option determined
     /// to be the primary one for the logged-in user, or

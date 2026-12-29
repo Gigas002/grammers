@@ -1,8 +1,8 @@
 # Releasing
 
-Releases are cut by pushing a version tag; `.github/workflows/deploy.yml` does the rest.
-An agent prepares a release (steps 1–3) on its own, but tags and pushes only when the user
-asks for that.
+Releases are cut by pushing a version tag and publishing the crates by hand: this
+repository has no workflow for it. An agent prepares a release (steps 1–3) on its own, but
+tags, pushes and publishes only when the user asks for that.
 
 ## 1. Version
 
@@ -52,19 +52,14 @@ git tag v0.4.0
 git push origin v0.4.0
 ```
 
-`deploy.yml` then:
+Then, also only when asked to:
 
-1. Builds, strips and archives each crate in `BINARY_CRATES` (x86_64 Linux).
-2. Creates the GitHub release with the archives and generated release notes.
-3. Publishes each crate in `PUBLISH_CRATES`, in that order (dependencies first:
-   [`crates/README.md`](../../crates/README.md)'s graph from the bottom up), to crates.io
-   (`CARGO_REGISTRY_TOKEN`). A crate with `publish = false` is left out of the list.
-
-`workflow_dispatch` builds the archives without releasing, to try the pipeline.
+1. Create the GitHub release from the tag, with the section of the changelog as its notes.
+2. Publish each crate to crates.io, dependencies first ([`crates/README.md`](../../crates/README.md)'s
+   graph from the bottom up): `cargo publish --workspace --locked` does it in that order.
 
 ## Repository settings
 
 | Secret | Used for | Without it |
 | ------ | -------- | ---------- |
-| `CARGO_REGISTRY_TOKEN` | publishing to crates.io (`deploy.yml`) | the publish jobs fail after the GitHub release |
 | `CODECOV_TOKEN` | uploading coverage (`test.yml`) | the upload step fails, the job doesn't |

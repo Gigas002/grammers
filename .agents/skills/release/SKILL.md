@@ -1,6 +1,6 @@
 ---
 name: release
-description: Prepare a release of a project made from this Rust template - version bump, changelog review, release build and crates.io dry run - and, only when the user explicitly asks, tag it so .github/workflows/deploy.yml publishes it.
+description: Prepare a release of a project made from this Rust template - version bump, changelog review, release build and crates.io dry run - and, only when the user explicitly asks, tag it and publish it.
 ---
 
 # Release

@@ -6,6 +6,8 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
 use std::mem;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -30,6 +32,18 @@ const NUM_FUTURE_SALTS: i32 = 64;
 /// Used to prevent small fluctuations in the system clock.
 const SALT_USE_DELAY: i32 = 60;
 
+/// How many containers and packed objects a message can be inside of.
+///
+/// Telegram uses at most a packed object inside of a container. Without a limit, a small packet
+/// with thousands of levels overflows the stack.
+const MAX_NESTING: usize = 8;
+
+/// How many identifiers of received messages to remember, to recognise repeated ones.
+const MAX_RECEIVED_IDS: usize = 1000;
+
+/// How many bytes of padding a received message may have.
+const VALID_PADDING: std::ops::RangeInclusive<usize> = 12..=1024;
+
 static UPDATE_IDS: [u32; 9] = [
     tl::types::UpdateShortMessage::CONSTRUCTOR_ID,
     tl::types::UpdateShortChatMessage::CONSTRUCTOR_ID,
@@ -40,6 +54,12 @@ static UPDATE_IDS: [u32; 9] = [
     tl::types::messages::AffectedMessages::CONSTRUCTOR_ID,
     tl::types::messages::InvitedUsers::CONSTRUCTOR_ID,
     tl::types::messages::ChatInviteJoinResultOk::CONSTRUCTOR_ID,
+];
+
+/// Requests with parts of files, which are most likely compressed already.
+static UNCOMPRESSED_IDS: [u32; 2] = [
+    tl::functions::upload::SaveFilePart::CONSTRUCTOR_ID,
+    tl::functions::upload::SaveBigFilePart::CONSTRUCTOR_ID,
 ];
 
 /// A builder to configure [`Mtp`] instances.
@@ -92,6 +112,9 @@ pub struct Encrypted {
     /// [Content-related Message]: https://core.telegram.org/mtproto/description#content-related-message
     pending_ack: Vec<i64>,
 
+    /// Identifiers of the last messages received in this session, to ignore repeated ones.
+    received_msg_ids: BTreeSet<i64>,
+
     /// If present, the threshold in bytes at which a message will be
     /// considered large enough to attempt compressing it. Otherwise,
     /// outgoing messages will never be compressed.
@@ -143,6 +166,7 @@ impl Builder {
             sequence: 0,
             last_msg_id: 0,
             pending_ack: vec![],
+            received_msg_ids: BTreeSet::new(),
             compression_threshold: self.compression_threshold,
             deserialization: Vec::new(),
             msg_count: 0,
@@ -173,7 +197,7 @@ impl Encrypted {
             .as_secs() as i32;
 
         let correct = (msg_id >> 32) as i32;
-        self.time_offset = correct - now;
+        self.time_offset = correct.wrapping_sub(now);
     }
 
     /// Generates a new unique message ID based on the current
@@ -183,7 +207,7 @@ impl Encrypted {
             .duration_since(UNIX_EPOCH)
             .expect("system time is before epoch");
 
-        let seconds = (now.as_secs() as i32 + self.time_offset) as u64;
+        let seconds = (now.as_secs() as i32).wrapping_add(self.time_offset) as u64;
         let nanoseconds = now.subsec_nanos() as u64;
         let mut new_msg_id = ((seconds << 32) | (nanoseconds << 2)) as i64;
 
@@ -304,7 +328,33 @@ impl Encrypted {
         self.msg_count = 0;
     }
 
-    fn process_message(&mut self, message: manual_tl::Message) -> Result<(), DeserializeError> {
+    /// Remembers a received message, and returns `false` if it had been received before.
+    ///
+    /// Fails if the message is so old that there is no way to know.
+    fn remember_received(&mut self, msg_id: i64) -> Result<bool, DeserializeError> {
+        if self.received_msg_ids.contains(&msg_id) {
+            return Ok(false);
+        }
+        if self.received_msg_ids.len() == MAX_RECEIVED_IDS {
+            if self
+                .received_msg_ids
+                .first()
+                .is_some_and(|&oldest| msg_id < oldest)
+            {
+                return Err(DeserializeError::BadMessageId { got: msg_id });
+            }
+            self.received_msg_ids.pop_first();
+        }
+        self.received_msg_ids.insert(msg_id);
+        Ok(true)
+    }
+
+    /// Process a message which is inside of `depth` containers or packed objects.
+    fn process_message(
+        &mut self,
+        message: manual_tl::Message,
+        depth: usize,
+    ) -> Result<(), DeserializeError> {
         if message.requires_ack() {
             self.pending_ack.push(message.msg_id);
         }
@@ -352,11 +402,11 @@ impl Encrypted {
                 self.handle_new_session_created(message)
             }
             // Containers (Simple Container)
-            manual_tl::MessageContainer::CONSTRUCTOR_ID => self.handle_container(message),
+            manual_tl::MessageContainer::CONSTRUCTOR_ID => self.handle_container(message, depth),
             // Message Copies
             manual_tl::MessageCopy::CONSTRUCTOR_ID => self.handle_msg_copy(message),
             // Packed Object
-            manual_tl::GzipPacked::CONSTRUCTOR_ID => self.handle_gzip_packed(message),
+            manual_tl::GzipPacked::CONSTRUCTOR_ID => self.handle_gzip_packed(message, depth),
             // HTTP Wait/Long Poll
             tl::types::HttpWait::CONSTRUCTOR_ID => self.handle_http_wait(message),
             _ => self.handle_update(message),
@@ -917,7 +967,7 @@ impl Encrypted {
 
         self.start_salt_time = Some((salts.now, Instant::now()));
         self.salts = salts.salts.0;
-        self.salts.sort_by_key(|salt| -salt.valid_since);
+        self.salts.sort_by_key(|salt| Reverse(salt.valid_since));
         info!("got {} future salts", self.salts.len());
 
         Ok(())
@@ -1078,10 +1128,15 @@ impl Encrypted {
     ///
     /// [Containers]: https://core.telegram.org/mtproto/service_messages#containers
     /// [Simple Container]: https://core.telegram.org/mtproto/service_messages#simple-container
-    fn handle_container(&mut self, message: manual_tl::Message) -> Result<(), DeserializeError> {
+    fn handle_container(
+        &mut self,
+        message: manual_tl::Message,
+        depth: usize,
+    ) -> Result<(), DeserializeError> {
+        let inner_depth = Self::check_depth(depth, manual_tl::MessageContainer::CONSTRUCTOR_ID)?;
         let container = manual_tl::MessageContainer::from_bytes(&message.body)?;
         for inner_message in container.messages {
-            self.process_message(inner_message)?;
+            self.process_message(inner_message, inner_depth)?;
         }
 
         Ok(())
@@ -1129,13 +1184,24 @@ impl Encrypted {
     /// client to server.
     ///
     /// [Packed Object]: https://core.telegram.org/mtproto/service_messages#packed-object
-    fn handle_gzip_packed(&mut self, message: manual_tl::Message) -> Result<(), DeserializeError> {
+    fn handle_gzip_packed(
+        &mut self,
+        message: manual_tl::Message,
+        depth: usize,
+    ) -> Result<(), DeserializeError> {
+        let inner_depth = Self::check_depth(depth, manual_tl::GzipPacked::CONSTRUCTOR_ID)?;
         let container = manual_tl::GzipPacked::from_bytes(&message.body)?;
-        self.process_message(manual_tl::Message {
-            body: container.decompress()?,
-            ..message
-        })
-        .map(|_| ())
+        let body = container.decompress()?;
+        self.process_message(manual_tl::Message { body, ..message }, inner_depth)
+    }
+
+    /// Returns the depth for the messages inside, or an error if there are too many levels.
+    fn check_depth(depth: usize, id: u32) -> Result<usize, DeserializeError> {
+        if depth < MAX_NESTING {
+            Ok(depth + 1)
+        } else {
+            Err(DeserializeError::UnexpectedConstructor { id })
+        }
     }
 
     /// **[HTTP Wait/Long Poll]**
@@ -1243,8 +1309,8 @@ impl Mtp for Encrypted {
             && self.salts.len() > 1
         {
             let salt = &self.salts[self.salts.len() - 2];
-            let now = start_secs + start_instant.elapsed().as_secs() as i32;
-            if now >= salt.valid_since + SALT_USE_DELAY {
+            let now = start_secs.saturating_add(start_instant.elapsed().as_secs() as i32);
+            if now >= salt.valid_since.saturating_add(SALT_USE_DELAY) {
                 self.salts.pop();
             }
         }
@@ -1285,6 +1351,7 @@ impl Mtp for Encrypted {
         let compressed;
         if let Some(threshold) = self.compression_threshold
             && request.len() >= threshold
+            && !u32::from_bytes(request).is_ok_and(|id| UNCOMPRESSED_IDS.contains(&id))
         {
             compressed = manual_tl::GzipPacked::new(request).to_bytes();
             if compressed.len() < request.len() {
@@ -1321,6 +1388,7 @@ impl Mtp for Encrypted {
 
         let plaintext = decrypt_data_v2(payload, &self.auth_key)?;
 
+        let plaintext_len = plaintext.len();
         let mut buffer = Cursor::from_slice(plaintext);
 
         let _salt = i64::deserialize(&mut buffer)?;
@@ -1332,7 +1400,29 @@ impl Mtp for Encrypted {
             });
         }
 
-        self.process_message(manual_tl::Message::deserialize(&mut buffer)?)?;
+        let message = manual_tl::Message::deserialize(&mut buffer)?;
+
+        // The checks needed besides the session, so that nobody in between can alter the padding
+        // or send again a message which was already processed:
+        // https://core.telegram.org/mtproto/security_guidelines#mtproto-encrypted-messages
+        let padding = plaintext_len - buffer.pos();
+        if !VALID_PADDING.contains(&padding) {
+            return Err(DeserializeError::BadPadding { got: padding });
+        }
+        // Only messages from the server have odd identifiers.
+        if message.msg_id % 2 == 0 {
+            return Err(DeserializeError::BadMessageId {
+                got: message.msg_id,
+            });
+        }
+        if !self.remember_received(message.msg_id)? {
+            info!(msg_id = message.msg_id, "ignoring repeated message");
+            // The server may be repeating it because it didn't get the acknowledgment.
+            self.pending_ack.push(message.msg_id);
+            return Ok(Vec::new());
+        }
+
+        self.process_message(message, 0)?;
 
         // For simplicity, and to avoid passing too much stuff around (RPC results, updates),
         // the processing result is stored in self. After processing is done, that temporary

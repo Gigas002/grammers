@@ -10,13 +10,13 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime};
 use std::{io, thread};
 
+use grammers_mtproto::authentication::CdnParams;
 use grammers_mtproto::transport::Transport;
 use grammers_mtproto::{MAX_REQUEST_SIZE, mtp};
 use grammers_mtproto::{MsgId, authentication, connection};
 use grammers_session::updates::UpdatesLike;
 use grammers_tl_types::{self as tl, Deserializable, RemoteCall};
 use tl::Serializable;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 use tokio::time::{Instant, sleep_until};
@@ -66,6 +66,8 @@ pub struct Sender<T: Transport, M: mtp::Mtp> {
     state: connection::State<T, M>,
     requests: Vec<Request>,
     next_ping: Instant,
+    /// Whether nothing was received since the last ping was sent.
+    ping_unanswered: bool,
 }
 
 struct Request {
@@ -108,6 +110,7 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
             state: connection::State::new(transport, mtp),
             requests: vec![],
             next_ping: Instant::now() + PING_DELAY,
+            ping_unanswered: false,
         })
     }
 
@@ -135,6 +138,13 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
         self.step_until_receive(rx)
             .await
             .and_then(|vec| R::Return::from_bytes(&vec).map_err(|err| err.into()))
+    }
+
+    /// Whether nothing is waiting for the server. Nobody waits for the answers to pings.
+    pub(crate) fn is_idle(&self) -> bool {
+        self.requests
+            .iter()
+            .all(|request| request.result.is_closed())
     }
 
     pub(crate) fn enqueue_body(
@@ -200,15 +210,14 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
                 })
             }
             _ = sleep => {
-                self.on_ping_timeout();
-                Ok(Vec::new())
+                self.on_ping_timeout().map(|()| Vec::new())
             }
         };
 
         match res {
             Ok(ok) => Ok(ok),
             Err(err) => {
-                self.on_error(&err);
+                self.fail_requests(&err);
                 Err(err)
             }
         }
@@ -253,6 +262,7 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     /// This won't cause `ReadError::Io`, but yet another enum would be overkill.
     fn on_net_read(&mut self, n: usize) -> Result<Vec<UpdatesLike>, ReadError> {
         self.state.handle_net_read(n)?;
+        self.ping_unanswered = false;
 
         // TODO the buffer might have multiple transport packets, what should happen with the
         // updates successfully read if subsequent packets fail to be deserialized properly?
@@ -279,7 +289,17 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     }
 
     /// Handle a ping timeout, meaning we need to enqueue a new ping request.
-    fn on_ping_timeout(&mut self) {
+    ///
+    /// Fails if the previous ping was not answered. A connection can stop working without any
+    /// error (for example, after changing networks), and the system may take 15 minutes to notice.
+    fn on_ping_timeout(&mut self) -> Result<(), ReadError> {
+        if self.ping_unanswered {
+            return Err(ReadError::Io(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the server stopped answering",
+            )));
+        }
+
         let ping_id = generate_random_id();
         debug!("enqueueing keepalive ping {}", ping_id);
         let (tx, _rx) = oneshot::channel();
@@ -292,10 +312,12 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
             tx,
         );
         self.next_ping = Instant::now() + PING_DELAY;
+        self.ping_unanswered = true;
+        Ok(())
     }
 
-    /// Handle errors that occurred while performing I/O.
-    fn on_error(&mut self, error: &ReadError) {
+    /// Answers all the requests with an error, as it's not possible to know what happened to them.
+    pub(crate) fn fail_requests(&mut self, error: &ReadError) {
         warn!(
             "marking all {} request(s) as failed: {}",
             self.requests.len(),
@@ -399,8 +421,14 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     fn process_result(&mut self, result: mtp::RpcResult) {
         if let Some(req) = self.pop_request(result.msg_id) {
             let x = result.body;
-            assert!(x.len() >= 4);
-            let res_id = u32::from_le_bytes([x[0], x[1], x[2], x[3]]);
+            let res_id = match u32::from_bytes(&x) {
+                Ok(id) => id,
+                Err(e) => {
+                    warn!(request = ?result.msg_id, "got a result without constructor");
+                    drop(req.result.send(Err(e.into())));
+                    return;
+                }
+            };
             debug!(
                 res_id = format_args!("{:x}", res_id),
                 res_name = tl::name_for_id(res_id),
@@ -437,16 +465,9 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     fn process_bad_message(&mut self, bad_msg: mtp::BadMessage) {
         for i in (0..self.requests.len()).rev() {
             match &self.requests[i].state {
-                RequestState::Serialized(pair)
-                    if pair.msg_id == bad_msg.msg_id || pair.container_msg_id == bad_msg.msg_id =>
-                {
-                    panic!(
-                        "bad msg for unsent request {:?}: {}",
-                        bad_msg.msg_id,
-                        bad_msg.description()
-                    );
-                }
-                RequestState::Sent(pair)
+                // The server should not know about requests that were only serialized,
+                // but what it answers must not cause a panic.
+                RequestState::Serialized(pair) | RequestState::Sent(pair)
                     if pair.msg_id == bad_msg.msg_id || pair.container_msg_id == bad_msg.msg_id =>
                 {
                     // TODO add a test to make sure we resend the request
@@ -507,10 +528,9 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     fn pop_request(&mut self, msg_id: MsgId) -> Option<Request> {
         for i in 0..self.requests.len() {
             match &self.requests[i].state {
-                RequestState::Serialized(pair) if pair.msg_id == msg_id => {
-                    panic!("got response {msg_id:?} for unsent request {pair:?}");
-                }
-                RequestState::Sent(pair) if pair.msg_id == msg_id => {
+                RequestState::Serialized(pair) | RequestState::Sent(pair)
+                    if pair.msg_id == msg_id =>
+                {
                     return Some(self.requests.swap_remove(i));
                 }
                 _ => {}
@@ -536,17 +556,37 @@ pub async fn connect<T: Transport>(
     generate_auth_key(sender).await
 }
 
+/// Like [`connect`], but to a datacenter of the CDN.
+pub(crate) async fn connect_cdn<T: Transport>(
+    transport: T,
+    addr: ServerAddr,
+    params: CdnParams<'_>,
+) -> Result<Sender<T, mtp::Encrypted>, InvocationError> {
+    let sender = Sender::connect(transport, mtp::Plain::new(), addr).await?;
+    handshake(sender, Some(params)).await
+}
+
 /// Uses the input plain sender to carry the Authorization Key generation process,
 /// and returns an encrypted sender reusing the same connection, transport and buffers.
 pub async fn generate_auth_key<T: Transport>(
+    sender: Sender<T, mtp::Plain>,
+) -> Result<Sender<T, mtp::Encrypted>, InvocationError> {
+    handshake(sender, None).await
+}
+
+async fn handshake<T: Transport>(
     mut sender: Sender<T, mtp::Plain>,
+    cdn: Option<CdnParams<'_>>,
 ) -> Result<Sender<T, mtp::Encrypted>, InvocationError> {
     info!("generating new authorization key...");
     let (request, data) = authentication::step1()?;
     debug!("gen auth key: sending step 1");
     let response = sender.invoke(&request).await?;
     debug!("gen auth key: starting step 2");
-    let (request, data) = authentication::step2(data, response)?;
+    let (request, data) = match cdn {
+        None => authentication::step2(data, response)?,
+        Some(params) => authentication::step2_cdn(data, response, params)?,
+    };
     debug!("gen auth key: sending step 2");
     let response = sender.invoke(&request).await?;
     debug!("gen auth key: starting step 3");
@@ -563,6 +603,7 @@ pub async fn generate_auth_key<T: Transport>(
         state: sender.state.into_encrypted(auth),
         requests: sender.requests,
         next_ping: Instant::now() + PING_DELAY,
+        ping_unanswered: false,
     })
 }
 
@@ -574,3 +615,6 @@ pub async fn connect_with_auth<T: Transport>(
 ) -> Result<Sender<T, mtp::Encrypted>, io::Error> {
     Sender::connect(transport, mtp::Encrypted::build().finish(auth_key), addr).await
 }
+
+#[cfg(test)]
+mod tests;

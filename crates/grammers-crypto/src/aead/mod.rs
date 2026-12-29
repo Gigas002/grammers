@@ -8,8 +8,10 @@
 
 //! Authenticated encryption (`ChaCha20-Poly1305`) for local session and client storage.
 //!
-//! Derives a 256-bit key per associated-data context via domain-separated `SHA-256`,
-//! generates a fresh 96-bit random nonce per seal via `getrandom`, and wraps sensitive
+//! Derives a 256-bit key per associated-data context via domain-separated `SHA-256`. That's only
+//! enough for random secrets, so passphrases have to go through [`SecretKey::stretch`] first.
+//!
+//! Generates a fresh 96-bit random nonce per seal via `getrandom`, and wraps sensitive
 //! key material and decrypted plaintexts in [`zeroize::Zeroizing`].
 //!
 //! When the configured key is empty (headless / no-keychain mode), blobs are explicitly
@@ -18,10 +20,11 @@
 
 use std::fmt;
 
+use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use sha2::{Digest, Sha256};
-use zeroize::Zeroizing;
+pub use zeroize::Zeroizing;
 
 #[cfg(test)]
 mod tests;
@@ -53,6 +56,69 @@ impl SecretKey {
     pub fn as_str(&self) -> &str {
         self.0.as_str()
     }
+
+    /// Derives a random-looking key with Argon2id, so that guessing the passphrase is expensive.
+    ///
+    /// The result is always the same for the same parameters, and empty if there's no passphrase.
+    /// It takes about a tenth of a second and 64 MiB of memory, but several seconds in builds
+    /// without optimizations.
+    pub fn stretch(&self, params: &StretchParams) -> Result<Self, AeadError> {
+        if self.is_empty() {
+            return Ok(Self::empty());
+        }
+        if params.memory_kib > StretchParams::MAX_MEMORY_KIB
+            || params.iterations > StretchParams::MAX_ITERATIONS
+        {
+            return Err(AeadError::InvalidParams);
+        }
+        let mut key = Zeroizing::new([0; 32]);
+        let argon2_params = Params::new(
+            params.memory_kib,
+            params.iterations,
+            params.lanes,
+            Some(key.len()),
+        )
+        .map_err(|_| AeadError::InvalidParams)?;
+        Argon2::new(Algorithm::Argon2id, Version::V0x13, argon2_params)
+            .hash_password_into(self.as_str().as_bytes(), &params.salt, &mut *key)
+            .map_err(|_| AeadError::InvalidParams)?;
+        Ok(Self::new(crate::hex::to_hex(&*key)))
+    }
+}
+
+/// The parameters of [`SecretKey::stretch`]. They're not secret, and are needed to do it again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StretchParams {
+    /// Makes the result different for each use of the same passphrase.
+    pub salt: [u8; 16],
+    /// How much memory is used, in KiB.
+    pub memory_kib: u32,
+    /// How many times that memory is written.
+    pub iterations: u32,
+    /// How many parts of the memory can be written at once. Here, it's still done one by one.
+    pub lanes: u32,
+}
+
+impl StretchParams {
+    /// More than this is not accepted, or a modified file could use up all the memory or time.
+    const MAX_MEMORY_KIB: u32 = 1024 * 1024;
+    const MAX_ITERATIONS: u32 = 100;
+
+    /// Generates a salt for the second option that [RFC 9106] recommends, but with a single lane.
+    ///
+    /// More would only help those who guess, as they can compute them all at once.
+    ///
+    /// [RFC 9106]: https://www.rfc-editor.org/rfc/rfc9106.html#section-4
+    pub fn generate() -> Result<Self, AeadError> {
+        let mut salt = [0; 16];
+        getrandom::fill(&mut salt).map_err(|e| AeadError::Rng(e.to_string()))?;
+        Ok(Self {
+            salt,
+            memory_kib: 64 * 1024,
+            iterations: 3,
+            lanes: 1,
+        })
+    }
 }
 
 impl fmt::Debug for SecretKey {
@@ -80,8 +146,10 @@ impl From<&str> for SecretKey {
 /// Errors returned while sealing or opening AEAD envelopes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AeadError {
-    /// Operating system RNG failed while generating a nonce.
+    /// Operating system RNG failed while generating a nonce or a salt.
     Rng(String),
+    /// The parameters to derive a key from a passphrase are not valid, or too expensive.
+    InvalidParams,
     /// Envelope header is truncated or has an unknown magic tag.
     InvalidFormat,
     /// An encrypted envelope was opened without providing an encryption key.
@@ -95,7 +163,8 @@ impl std::error::Error for AeadError {}
 impl fmt::Display for AeadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            AeadError::Rng(err) => write!(f, "random nonce generation failed: {err}"),
+            AeadError::Rng(err) => write!(f, "random data generation failed: {err}"),
+            AeadError::InvalidParams => write!(f, "invalid key derivation parameters"),
             AeadError::InvalidFormat => write!(f, "invalid encrypted blob format"),
             AeadError::MissingKey => {
                 write!(
@@ -112,7 +181,7 @@ impl fmt::Display for AeadError {
 ///
 /// Callers with their own on-disk header magic or KDF domain (for example,
 /// backward-compatible application databases) can instantiate a custom
-/// [`EnvelopeFormat`], while `grammers-session` uses [`EnvelopeFormat::GRAMMERS_V1`].
+/// [`EnvelopeFormat`], while `grammers-session` uses [`EnvelopeFormat::GRAMMERS_V2`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EnvelopeFormat {
     /// 8-byte magic header prepended to `ChaCha20-Poly1305` sealed blobs.
@@ -124,7 +193,16 @@ pub struct EnvelopeFormat {
 }
 
 impl EnvelopeFormat {
-    /// Default envelope format used by `grammers-session` encrypted storages.
+    /// Envelope format used by `grammers-session` encrypted storages, whose secrets are the result
+    /// of [`SecretKey::stretch`].
+    pub const GRAMMERS_V2: Self = Self {
+        encrypted_magic: b"GRMSKEY2",
+        plaintext_magic: b"GRMSRAW2",
+        kdf_domain: b"grammers-session:aead:v2:",
+    };
+
+    /// Envelope format of older encrypted storages, whose secrets are the passphrases themselves.
+    /// It's also the one of the functions of this module, which should only be given random secrets.
     pub const GRAMMERS_V1: Self = Self {
         encrypted_magic: b"GRMSKEY1",
         plaintext_magic: b"GRMSRAW1",

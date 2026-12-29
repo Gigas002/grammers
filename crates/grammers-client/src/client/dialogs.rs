@@ -10,7 +10,7 @@ use grammers_mtsender::InvocationError;
 use grammers_session::types::{PeerKind, PeerRef, UpdateState};
 use grammers_tl_types as tl;
 
-use super::{Client, IterBuffer};
+use super::{Client, IterBuffer, NOT_MODIFIED_REASON};
 use crate::peer::Dialog;
 
 const MAX_LIMIT: usize = 100;
@@ -80,38 +80,27 @@ impl DialogIter {
                 (d.dialogs, d.messages, d.users, d.chats)
             }
             Dialogs::NotModified(_) => {
-                panic!("API returned Dialogs::NotModified even though hash = 0")
+                return Err(InvocationError::Dropped(NOT_MODIFIED_REASON));
             }
         };
 
         let peers = self.client.build_peer_map(users, chats).await;
 
-        for dialog in dialogs.iter() {
-            if let tl::enums::Dialog::Dialog(tl::types::Dialog {
-                peer: tl::enums::Peer::Channel(channel),
-                pts: Some(pts),
-                ..
-            }) = &dialog
-            {
-                self.client
-                    .0
-                    .session
-                    .set_update_state(UpdateState::Channel {
-                        id: channel.channel_id,
-                        pts: *pts,
-                    })
-                    .await?;
-            }
-        }
+        self.track_channels(&dialogs).await?;
 
         self.buffer.extend(
-            dialogs
-                .into_iter()
-                .map(|dialog| Dialog::new(&self.client, dialog, &mut messages, peers.handle())),
+            dialogs.into_iter().filter_map(|dialog| {
+                Dialog::new(&self.client, dialog, &mut messages, peers.handle())
+            }),
         );
 
+        if self.buffer.is_empty() {
+            // There's nothing to continue from.
+            self.last_chunk = true;
+        }
+
         // Don't bother updating offsets if this is the last time stuff has to be fetched.
-        if !self.last_chunk && !self.buffer.is_empty() {
+        if !self.last_chunk {
             self.request.exclude_pinned = true;
             if let Some(last_message) = self
                 .buffer
@@ -126,6 +115,36 @@ impl DialogIter {
         }
 
         Ok(self.pop_item())
+    }
+
+    /// Lets the session know from where to receive the updates of the channels it didn't have.
+    ///
+    /// The state of the others can't change, or the updates between both would never be received.
+    async fn track_channels(&self, dialogs: &[tl::enums::Dialog]) -> Result<(), InvocationError> {
+        let mut channels = dialogs
+            .iter()
+            .filter_map(|dialog| match dialog {
+                tl::enums::Dialog::Dialog(tl::types::Dialog {
+                    peer: tl::enums::Peer::Channel(channel),
+                    pts: Some(pts),
+                    ..
+                }) => Some((channel.channel_id, *pts)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if channels.is_empty() {
+            return Ok(());
+        }
+
+        let session = &self.client.0.session;
+        let known = session.updates_state().await?.channels;
+        channels.retain(|(id, _)| !known.iter().any(|channel| channel.id == *id));
+        for (id, pts) in channels {
+            session
+                .set_update_state(UpdateState::Channel { id, pts })
+                .await?;
+        }
+        Ok(())
     }
 }
 

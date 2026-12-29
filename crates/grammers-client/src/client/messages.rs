@@ -11,14 +11,16 @@
 use std::collections::HashMap;
 
 use grammers_mtsender::InvocationError;
-use grammers_session::types::{PeerAuth, PeerId, PeerKind, PeerRef};
+use grammers_session::types::{PeerAuth, PeerId, PeerInfo, PeerKind, PeerRef};
 use grammers_tl_types::{self as tl, enums::InputPeer};
 use jiff::Timestamp;
 use tracing::{Level, enabled, warn};
 
-use super::{Client, IterBuffer};
+use super::{Client, IterBuffer, NOT_MODIFIED_REASON};
 use crate::media::{InputMedia, Media};
-use crate::message::{InputMessage, InputReactions, Message};
+use crate::message::{
+    ForwardOptions, InputMessage, InputReactions, Message, PinOptions, SendOptions,
+};
 use crate::utils::{generate_random_id, generate_random_ids};
 
 async fn map_random_ids_to_messages(
@@ -27,65 +29,52 @@ async fn map_random_ids_to_messages(
     random_ids: &[i64],
     updates: tl::enums::Updates,
 ) -> Result<Vec<Option<Message>>, Box<dyn std::error::Error + Send + Sync>> {
-    match updates {
-        tl::enums::Updates::Updates(tl::types::Updates {
-            updates,
-            users,
-            chats,
-            date: _,
-            seq: _,
-        }) => {
-            let peers = client.build_peer_map(users, chats).await;
-
-            let rnd_to_id = updates
-                .iter()
-                .filter_map(|update| match update {
-                    tl::enums::Update::MessageId(u) => Some((u.random_id, u.id)),
-                    _ => None,
-                })
-                .collect::<HashMap<_, _>>();
-
-            // TODO ideally this would use the same UpdateIter mechanism to make sure we don't
-            //      accidentally miss variants
-            let mut id_to_msg = updates
-                .into_iter()
-                .filter_map(|update| match update {
-                    tl::enums::Update::NewMessage(tl::types::UpdateNewMessage {
-                        message, ..
-                    }) => Some(message),
-                    tl::enums::Update::NewChannelMessage(tl::types::UpdateNewChannelMessage {
-                        message,
-                        ..
-                    }) => Some(message),
-                    tl::enums::Update::NewScheduledMessage(
-                        tl::types::UpdateNewScheduledMessage { message, .. },
-                    ) => Some(message),
-                    _ => None,
-                })
-                .map(|message| Message::from_raw(client, message, Some(fetched_in), peers.handle()))
-                .map(|message| (message.id(), message))
-                .collect::<HashMap<_, _>>();
-
-            Ok(random_ids
-                .iter()
-                .map(|rnd| {
-                    rnd_to_id
-                        .get(rnd)
-                        .and_then(|id| id_to_msg.remove(id))
-                        .or_else(|| {
-                            if id_to_msg.len() == 1 {
-                                // If there's no random_id to map from, in the common case a single message
-                                // should've been produced regardless, so try to recover by returning that.
-                                id_to_msg.drain().next().map(|(_, m)| m)
-                            } else {
-                                None
-                            }
-                        })
-                })
-                .collect())
+    let (updates, users, chats) = match updates {
+        tl::enums::Updates::Updates(u) => (u.updates, u.users, u.chats),
+        tl::enums::Updates::Combined(u) => (u.updates, u.users, u.chats),
+        tl::enums::Updates::UpdateShort(u) => (vec![u.update], Vec::new(), Vec::new()),
+        updates => {
+            warn!(?updates, "the response has no messages");
+            return Ok(random_ids.iter().map(|_| None).collect());
         }
-        _ => panic!("API returned something other than Updates so messages can't be mapped"),
+    };
+    let peers = client.build_peer_map(users, chats).await;
+
+    let rnd_to_id = updates
+        .iter()
+        .filter_map(|update| match update {
+            tl::enums::Update::MessageId(u) => Some((u.random_id, u.id)),
+            _ => None,
+        })
+        .collect::<HashMap<_, _>>();
+
+    // TODO ideally this would use the same UpdateIter mechanism to make sure we don't
+    //      accidentally miss variants
+    let mut id_to_msg = updates
+        .into_iter()
+        .filter_map(|update| match update {
+            tl::enums::Update::NewMessage(u) => Some(u.message),
+            tl::enums::Update::NewChannelMessage(u) => Some(u.message),
+            tl::enums::Update::NewScheduledMessage(u) => Some(u.message),
+            _ => None,
+        })
+        .map(|message| Message::from_raw(client, message, Some(fetched_in), peers.handle()))
+        .map(|message| (message.id(), message))
+        .collect::<HashMap<_, _>>();
+
+    // If there's no random_id to map from, in the common case a single message should've been
+    // produced regardless, so try to recover by returning that. Not if there should have been
+    // more of them, as there would be no way to know which one it is.
+    if let ([rnd], 1) = (random_ids, id_to_msg.len())
+        && !rnd_to_id.contains_key(rnd)
+    {
+        return Ok(vec![id_to_msg.into_values().next()]);
     }
+
+    Ok(random_ids
+        .iter()
+        .map(|rnd| rnd_to_id.get(rnd).and_then(|id| id_to_msg.remove(id)))
+        .collect())
 }
 
 pub(crate) async fn parse_mention_entities(
@@ -128,42 +117,55 @@ pub(crate) async fn parse_mention_entities(
 
 const MAX_LIMIT: usize = 100;
 
-/// Build a reply-to a plain message by its ID, leaving all other fields unset.
-fn input_reply_to(reply_to_msg_id: i32) -> tl::enums::InputReplyTo {
-    tl::types::InputReplyToMessage {
-        reply_to_msg_id,
-        top_msg_id: None,
-        reply_to_peer_id: None,
-        quote_text: None,
-        quote_entities: None,
-        quote_offset: None,
-        monoforum_peer_id: None,
-        todo_item_id: None,
-        poll_option: None,
-        quote_rich: None,
+type UnpackedMessages = (
+    Vec<tl::enums::Message>,
+    Vec<tl::enums::User>,
+    Vec<tl::enums::Chat>,
+);
+
+/// Uses an uploaded media with the options that the original one had, because they're not part of
+/// what is uploaded.
+fn with_options_of(
+    mut uploaded: tl::enums::InputMedia,
+    original: tl::enums::InputMedia,
+) -> tl::enums::InputMedia {
+    use tl::enums::InputMedia as M;
+
+    match (&mut uploaded, original) {
+        (M::Photo(uploaded), M::UploadedPhoto(original)) => {
+            uploaded.spoiler = original.spoiler;
+        }
+        (M::Photo(uploaded), M::PhotoExternal(original)) => {
+            uploaded.spoiler = original.spoiler;
+        }
+        (M::Document(uploaded), M::UploadedDocument(original)) => {
+            uploaded.spoiler = original.spoiler;
+            uploaded.video_cover = original.video_cover;
+            uploaded.video_timestamp = original.video_timestamp;
+        }
+        (M::Document(uploaded), M::DocumentExternal(original)) => {
+            uploaded.spoiler = original.spoiler;
+            uploaded.video_cover = original.video_cover;
+            uploaded.video_timestamp = original.video_timestamp;
+        }
+        _ => {}
     }
-    .into()
+    uploaded
 }
 
 /// Flatten a `messages.Messages` response into its messages, users and chats.
 ///
-/// Panics on `NotModified`, which is only returned when a non-zero `hash` was sent.
+/// Fails on `NotModified`, which is only returned when a non-zero `hash` was sent.
 pub(crate) fn unpack_messages(
     res: tl::enums::messages::Messages,
-) -> (
-    Vec<tl::enums::Message>,
-    Vec<tl::enums::User>,
-    Vec<tl::enums::Chat>,
-) {
+) -> Result<UnpackedMessages, InvocationError> {
     use tl::enums::messages::Messages;
 
     match res {
-        Messages::Messages(m) => (m.messages, m.users, m.chats),
-        Messages::Slice(m) => (m.messages, m.users, m.chats),
-        Messages::ChannelMessages(m) => (m.messages, m.users, m.chats),
-        Messages::NotModified(_) => {
-            panic!("API returned Messages::NotModified even though GetMessages was used")
-        }
+        Messages::Messages(m) => Ok((m.messages, m.users, m.chats)),
+        Messages::Slice(m) => Ok((m.messages, m.users, m.chats)),
+        Messages::ChannelMessages(m) => Ok((m.messages, m.users, m.chats)),
+        Messages::NotModified(_) => Err(InvocationError::Dropped(NOT_MODIFIED_REASON)),
     }
 }
 
@@ -216,8 +218,10 @@ impl<R: tl::RemoteCall<Return = tl::enums::messages::Messages>> IterBuffer<R, Me
                 // When iterating newest-to-oldest, the highest fetched message ID is
                 // lower than or equal to the limit, there can't be more messages after
                 // (highest ID - limit), because the absolute lowest message ID is 1.
-                self.last_chunk =
-                    m.messages.is_empty() || (!reverse && m.messages[0].id() <= limit);
+                //
+                // This does not hold if the messages are from many peers.
+                self.last_chunk = m.messages.is_empty()
+                    || (!reverse && peer.is_some() && m.messages[0].id() <= limit);
 
                 self.total = Some(m.count as usize);
 
@@ -230,7 +234,7 @@ impl<R: tl::RemoteCall<Return = tl::enums::messages::Messages>> IterBuffer<R, Me
                 (m.messages, m.users, m.chats, None)
             }
             Messages::NotModified(_) => {
-                panic!("API returned Messages::NotModified even though hash = 0")
+                return Err(InvocationError::Dropped(NOT_MODIFIED_REASON));
             }
         };
 
@@ -473,8 +477,9 @@ impl SearchIter {
         // Don't bother updating offsets if this is the last time stuff has to be fetched.
         if !self.last_chunk && !self.buffer.is_empty() {
             let last = &self.buffer[self.buffer.len() - 1];
+            // The maximum date is exclusive, so using the one of this message would skip those
+            // sent in the same second.
             self.request.offset_id = last.id();
-            self.request.max_date = last.date_timestamp();
         }
 
         Ok(self.pop_item())
@@ -551,7 +556,7 @@ impl GlobalSearchIter {
         // Don't bother updating offsets if this is the last time stuff has to be fetched.
         if !self.last_chunk && !self.buffer.is_empty() {
             let last = &self.buffer[self.buffer.len() - 1];
-            self.request.offset_rate = offset_rate.unwrap_or(0);
+            self.request.offset_rate = offset_rate.unwrap_or_else(|| last.date_timestamp());
             self.request.offset_peer = last
                 .peer_ref()
                 .await?
@@ -566,6 +571,43 @@ impl GlobalSearchIter {
 
 /// Method implementations related to sending, modifying or getting messages.
 impl Client {
+    /// Gives [`PeerId::self_user`] its real identifier, needed to know which messages are there.
+    ///
+    /// Other peers are returned as they are.
+    pub(crate) async fn resolve_self(&self, peer: PeerRef) -> Result<PeerRef, InvocationError> {
+        if peer.id.bare_id().is_some() {
+            return Ok(peer);
+        }
+        self.0
+            .session
+            .peer_ref(peer.id)
+            .await?
+            .ok_or(InvocationError::Dropped(
+                "the session has no logged-in user",
+            ))
+    }
+
+    /// What a message replies to in that peer, which also says in which topic it is.
+    pub(super) async fn raw_reply_to(
+        &self,
+        peer: PeerRef,
+        options: &SendOptions,
+    ) -> Result<Option<tl::enums::InputReplyTo>, InvocationError> {
+        // Asking the session is only needed in this case.
+        let in_private_topic = options.reply_to.is_none()
+            && options.topic.is_some()
+            && peer.id.kind() == PeerKind::User;
+        let topics_have_message = !in_private_topic
+            || !matches!(
+                self.0.session.peer(PeerId::self_user()).await?,
+                Some(PeerInfo::User {
+                    bot: Some(true),
+                    ..
+                })
+            );
+        Ok(options.raw_reply_to(topics_have_message))
+    }
+
     /// Sends a message to the desired peer.
     ///
     /// This method can also be used to send media such as photos, videos, documents, polls, etc.
@@ -599,53 +641,55 @@ impl Client {
         let message = message.into();
         let random_id = generate_random_id();
         let entities = parse_mention_entities(self, message.entities.clone()).await;
+        let options = &message.options;
+        let reply_to = self.raw_reply_to(peer, options).await?;
         let updates = if let Some(media) = message.media.clone() {
             self.invoke(&tl::functions::messages::SendMedia {
-                silent: message.silent,
-                background: message.background,
-                clear_draft: message.clear_draft,
+                silent: options.silent,
+                background: options.background,
+                clear_draft: options.clear_draft,
                 peer: peer.into(),
-                reply_to: message.reply_to.map(input_reply_to),
+                reply_to,
                 media,
                 message: message.text.clone(),
                 random_id,
                 reply_markup: message.reply_markup.clone(),
                 entities,
-                schedule_date: message.schedule_date,
-                schedule_repeat_period: None,
-                send_as: None,
-                noforwards: false,
-                update_stickersets_order: false,
+                schedule_date: options.schedule_date,
+                schedule_repeat_period: options.repeat_period,
+                send_as: options.send_as.map(Into::into),
+                noforwards: options.protected,
+                update_stickersets_order: options.update_sticker_sets,
                 invert_media: message.invert_media,
                 quick_reply_shortcut: None,
-                effect: None,
-                allow_paid_floodskip: false,
-                allow_paid_stars: None,
+                effect: options.effect,
+                allow_paid_floodskip: options.allow_paid_broadcast,
+                allow_paid_stars: options.paid_stars,
                 suggested_post: None,
             })
             .await
         } else {
             self.invoke(&tl::functions::messages::SendMessage {
                 no_webpage: !message.link_preview,
-                silent: message.silent,
-                background: message.background,
-                clear_draft: message.clear_draft,
+                silent: options.silent,
+                background: options.background,
+                clear_draft: options.clear_draft,
                 peer: peer.into(),
-                reply_to: message.reply_to.map(input_reply_to),
+                reply_to,
                 message: message.text.clone(),
                 random_id,
                 reply_markup: message.reply_markup.clone(),
                 entities,
-                schedule_date: message.schedule_date,
-                schedule_repeat_period: None,
-                send_as: None,
-                noforwards: false,
-                update_stickersets_order: false,
+                schedule_date: options.schedule_date,
+                schedule_repeat_period: options.repeat_period,
+                send_as: options.send_as.map(Into::into),
+                noforwards: options.protected,
+                update_stickersets_order: options.update_sticker_sets,
                 invert_media: message.invert_media,
                 quick_reply_shortcut: None,
-                effect: None,
-                allow_paid_floodskip: false,
-                allow_paid_stars: None,
+                effect: options.effect,
+                allow_paid_floodskip: options.allow_paid_broadcast,
+                allow_paid_stars: options.paid_stars,
                 suggested_post: None,
                 rich_message: message.rich_message.clone(),
             })
@@ -654,16 +698,11 @@ impl Client {
 
         Ok(match updates {
             tl::enums::Updates::UpdateShortSentMessage(updates) => {
-                let peer = if peer.id.bare_id().is_none() {
-                    // from_raw_short_updates needs the peer ID
-                    self.0.session.peer_ref(peer.id).await?.unwrap()
-                } else {
-                    peer
-                };
-
+                let peer = self.resolve_self(peer).await?;
                 Message::from_raw_short_updates(self, updates, message, peer)
             }
             updates => {
+                let peer = self.resolve_self(peer).await?;
                 let updates_debug = if enabled!(Level::WARN) {
                     Some(updates.clone())
                 } else {
@@ -726,7 +765,33 @@ impl Client {
     pub async fn send_album<C: Into<PeerRef>>(
         &self,
         peer: C,
+        medias: Vec<InputMedia>,
+    ) -> Result<Vec<Option<Message>>, InvocationError> {
+        self.send_album_with_options(peer, medias, SendOptions::new())
+            .await
+    }
+
+    /// Sends an album like [`Client::send_album`], with options that are the same for all of it.
+    ///
+    /// The first media can still say what the album replies to, or that it's silent, if the options
+    /// don't.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # async fn f(forum: grammers_session::types::PeerRef, medias: Vec<grammers_client::media::InputMedia>, client: grammers_client::Client) -> Result<(), Box<dyn std::error::Error>> {
+    /// use grammers_client::message::SendOptions;
+    ///
+    /// let options = SendOptions::new().topic(5).protected(true);
+    /// client.send_album_with_options(forum, medias, options).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn send_album_with_options<C: Into<PeerRef>>(
+        &self,
+        peer: C,
         mut medias: Vec<InputMedia>,
+        mut options: SendOptions,
     ) -> Result<Vec<Option<Message>>, InvocationError> {
         let peer = peer.into();
 
@@ -734,21 +799,21 @@ impl Client {
         use tl::enums::InputMedia as M;
 
         for (index, media) in medias.iter_mut().enumerate() {
-            match media.media {
+            match media.media.take() {
                 Some(M::Empty) | None => {
                     warn!(index, "skipping empty media in Client::send_album");
-                    media.media = None;
                 }
                 Some(
-                    M::UploadedPhoto(_)
+                    original @ (M::UploadedPhoto(_)
                     | M::PhotoExternal(_)
                     | M::UploadedDocument(_)
-                    | M::DocumentExternal(_),
+                    | M::DocumentExternal(_)),
                 ) => {
                     media.media = self
-                        .upload_media(peer, media.media.take().unwrap())
+                        .upload_media(peer, original.clone())
                         .await?
-                        .and_then(|media| media.to_raw_input_media());
+                        .and_then(|media| media.to_raw_input_media())
+                        .map(|uploaded| with_options_of(uploaded, original));
                     if media.media.is_none() {
                         warn!(
                             index,
@@ -756,14 +821,18 @@ impl Client {
                         );
                     }
                 }
-                _ => {}
+                other => media.media = other,
             }
         }
 
         medias.retain(|media| media.media.is_some());
 
-        let (first_media_reply_to, first_media_silent) = match medias.first() {
-            Some(media) => (media.reply_to, media.silent),
+        let invert_media = match medias.first_mut() {
+            Some(first) => {
+                options.silent |= first.silent;
+                options.reply_to = options.reply_to.or_else(|| first.reply_to.take());
+                first.invert_media
+            }
             None => {
                 return Err(InvocationError::Dropped(
                     "No media left after filtering out empty media.",
@@ -772,16 +841,14 @@ impl Client {
         };
         if medias.len() == 1 {
             let first_media = medias.into_iter().next().unwrap();
+            let message = InputMessage::new()
+                .text(first_media.caption)
+                .fmt_entities(first_media.entities)
+                .invert_media(invert_media)
+                .options(options)
+                .media(first_media.media.unwrap());
             return self
-                .send_message(
-                    peer,
-                    InputMessage::new()
-                        .text(first_media.caption)
-                        .fmt_entities(first_media.entities)
-                        .reply_to(first_media.reply_to)
-                        .silent(first_media.silent)
-                        .media(first_media.media.unwrap()),
-                )
+                .send_message(peer, message)
                 .await
                 .map(|message| vec![Some(message)]);
         }
@@ -805,21 +872,21 @@ impl Client {
 
         let updates = self
             .invoke(&tl::functions::messages::SendMultiMedia {
-                silent: first_media_silent,
-                background: false,
-                clear_draft: false,
+                silent: options.silent,
+                background: options.background,
+                clear_draft: options.clear_draft,
                 peer: peer.into(),
-                reply_to: first_media_reply_to.map(input_reply_to),
-                schedule_date: None,
+                reply_to: self.raw_reply_to(peer, &options).await?,
+                schedule_date: options.schedule_date,
                 multi_media,
-                send_as: None,
-                noforwards: false,
-                update_stickersets_order: false,
-                invert_media: false,
+                send_as: options.send_as.map(Into::into),
+                noforwards: options.protected,
+                update_stickersets_order: options.update_sticker_sets,
+                invert_media,
                 quick_reply_shortcut: None,
-                effect: None,
-                allow_paid_floodskip: false,
-                allow_paid_stars: None,
+                effect: options.effect,
+                allow_paid_floodskip: options.allow_paid_broadcast,
+                allow_paid_stars: options.paid_stars,
             })
             .await?;
 
@@ -879,10 +946,10 @@ impl Client {
             media: new_message.media,
             reply_markup: new_message.reply_markup,
             entities,
-            schedule_date: new_message.schedule_date,
-            schedule_repeat_period: None,
+            schedule_date: new_message.options.schedule_date,
+            schedule_repeat_period: new_message.options.repeat_period,
             quick_reply_shortcut_id: None,
-            rich_message: None,
+            rich_message: new_message.rich_message,
         })
         .await?;
 
@@ -899,7 +966,8 @@ impl Client {
     ///
     /// </div>
     ///
-    /// The messages are deleted for both ends.
+    /// The messages are deleted for everyone. To delete them only for yourself, use
+    /// [`Client::delete_messages_for_me`].
     ///
     /// The amount of deleted messages is returned (it might be less than the amount of input
     /// message IDs if some of them were already missing). It is not possible to find out which
@@ -925,20 +993,56 @@ impl Client {
         message_ids: &[i32],
     ) -> Result<usize, InvocationError> {
         let peer = peer.into();
-        let tl::enums::messages::AffectedMessages::Messages(affected) =
-            if peer.id.kind() == PeerKind::Channel {
-                self.invoke(&tl::functions::channels::DeleteMessages {
-                    channel: peer.into(),
-                    id: message_ids.to_vec(),
-                })
-                .await
-            } else {
-                self.invoke(&tl::functions::messages::DeleteMessages {
-                    revoke: true,
-                    id: message_ids.to_vec(),
-                })
-                .await
-            }?;
+        if peer.id.kind() != PeerKind::Channel {
+            return self.delete_chat_messages(message_ids, true).await;
+        }
+        let tl::enums::messages::AffectedMessages::Messages(affected) = self
+            .invoke(&tl::functions::channels::DeleteMessages {
+                channel: peer.into(),
+                id: message_ids.to_vec(),
+            })
+            .await?;
+
+        Ok(affected.pts_count as usize)
+    }
+
+    /// Deletes messages like [`Client::delete_messages`], but only for yourself.
+    ///
+    /// Messages of channels and supergroups are always deleted for everyone, so this fails without
+    /// deleting any of them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # async fn f(peer: grammers_session::types::PeerRef, client: grammers_client::Client) -> Result<(), Box<dyn std::error::Error>> {
+    /// client.delete_messages_for_me(peer, &[123, 456]).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn delete_messages_for_me<C: Into<PeerRef>>(
+        &self,
+        peer: C,
+        message_ids: &[i32],
+    ) -> Result<usize, InvocationError> {
+        if peer.into().id.kind() == PeerKind::Channel {
+            return Err(InvocationError::Dropped(
+                "messages of channels and supergroups can only be deleted for everyone",
+            ));
+        }
+        self.delete_chat_messages(message_ids, false).await
+    }
+
+    async fn delete_chat_messages(
+        &self,
+        message_ids: &[i32],
+        revoke: bool,
+    ) -> Result<usize, InvocationError> {
+        let tl::enums::messages::AffectedMessages::Messages(affected) = self
+            .invoke(&tl::functions::messages::DeleteMessages {
+                revoke,
+                id: message_ids.to_vec(),
+            })
+            .await?;
 
         Ok(affected.pts_count as usize)
     }
@@ -973,29 +1077,63 @@ impl Client {
         message_ids: &[i32],
         source: S,
     ) -> Result<Vec<Option<Message>>, InvocationError> {
-        // TODO let user customize more options
+        let options = ForwardOptions::new();
+        self.forward_messages_with_options(destination, message_ids, source, options)
+            .await
+    }
+
+    /// Forwards messages like [`Client::forward_messages`], with options.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # async fn f(forum: grammers_session::types::PeerRef, source: grammers_session::types::PeerRef, client: grammers_client::Client) -> Result<(), Box<dyn std::error::Error>> {
+    /// use grammers_client::message::{ForwardOptions, SendOptions};
+    ///
+    /// let options = ForwardOptions::new()
+    ///     .hide_sender(true)
+    ///     .options(SendOptions::new().topic(5));
+    /// client.forward_messages_with_options(forum, &[123, 456], source, options).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn forward_messages_with_options<C: Into<PeerRef>, S: Into<PeerRef>>(
+        &self,
+        destination: C,
+        message_ids: &[i32],
+        source: S,
+        options: ForwardOptions,
+    ) -> Result<Vec<Option<Message>>, InvocationError> {
         let peer = destination.into();
+        let ForwardOptions {
+            hide_sender,
+            hide_captions,
+            with_my_score,
+            video_timestamp,
+            options,
+        } = options;
         let request = tl::functions::messages::ForwardMessages {
-            silent: false,
-            background: false,
-            with_my_score: false,
-            drop_author: false,
-            drop_media_captions: false,
+            silent: options.silent,
+            background: options.background,
+            with_my_score,
+            // Only copies can have no captions, as in TDLib.
+            drop_author: hide_sender || hide_captions,
+            drop_media_captions: hide_captions,
             from_peer: source.into().into(),
             id: message_ids.to_vec(),
             random_id: generate_random_ids(message_ids.len()),
             to_peer: peer.into(),
-            top_msg_id: None,
+            top_msg_id: options.raw_topic(),
             reply_to: None,
-            schedule_date: None,
-            schedule_repeat_period: None,
-            send_as: None,
-            noforwards: false,
+            schedule_date: options.schedule_date,
+            schedule_repeat_period: options.repeat_period,
+            send_as: options.send_as.map(Into::into),
+            noforwards: options.protected,
             quick_reply_shortcut: None,
-            allow_paid_floodskip: false,
-            effect: None,
-            video_timestamp: None,
-            allow_paid_stars: None,
+            allow_paid_floodskip: options.allow_paid_broadcast,
+            effect: options.effect,
+            video_timestamp,
+            allow_paid_stars: options.paid_stars,
             suggested_post: None,
             from_ephemeral: false,
         };
@@ -1072,7 +1210,7 @@ impl Client {
             }
         };
 
-        let (messages, users, chats) = unpack_messages(res);
+        let (messages, users, chats) = unpack_messages(res)?;
 
         let peers = self.build_peer_map(users, chats).await;
         Ok(messages
@@ -1169,7 +1307,7 @@ impl Client {
         peer: C,
         message_ids: &[i32],
     ) -> Result<Vec<Option<Message>>, InvocationError> {
-        let peer = peer.into();
+        let peer = self.resolve_self(peer.into()).await?;
         let id = message_ids
             .iter()
             .map(|&id| tl::enums::InputMessage::Id(tl::types::InputMessageId { id }))
@@ -1186,7 +1324,7 @@ impl Client {
                 .await
         }?;
 
-        let (messages, users, chats) = unpack_messages(result);
+        let (messages, users, chats) = unpack_messages(result)?;
 
         let peers = self.build_peer_map(users, chats).await;
         let mut map = messages
@@ -1217,7 +1355,7 @@ impl Client {
         &self,
         peer: C,
     ) -> Result<Option<Message>, InvocationError> {
-        let peer = peer.into();
+        let peer = self.resolve_self(peer.into()).await?;
         // TODO return types::Message and print its text in the example
         let id = vec![tl::enums::InputMessage::Pinned];
 
@@ -1232,7 +1370,7 @@ impl Client {
                 .await
         }?;
 
-        let (messages, users, chats) = unpack_messages(result);
+        let (messages, users, chats) = unpack_messages(result)?;
 
         let peers = self.build_peer_map(users, chats).await;
         Ok(messages
@@ -1258,7 +1396,31 @@ impl Client {
         peer: C,
         message_id: i32,
     ) -> Result<(), InvocationError> {
-        self.update_pinned(peer.into(), message_id, true).await
+        self.pin_message_with_options(peer, message_id, PinOptions::new())
+            .await
+    }
+
+    /// Pin a message like [`Client::pin_message`], with options.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # async fn f(group: grammers_session::types::PeerRef, client: grammers_client::Client) -> Result<(), Box<dyn std::error::Error>> {
+    /// use grammers_client::message::PinOptions;
+    ///
+    /// let options = PinOptions::new().notify(true);
+    /// client.pin_message_with_options(group, 123, options).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn pin_message_with_options<C: Into<PeerRef>>(
+        &self,
+        peer: C,
+        message_id: i32,
+        options: PinOptions,
+    ) -> Result<(), InvocationError> {
+        self.update_pinned(peer.into(), message_id, true, options)
+            .await
     }
 
     /// Unpin a message from the peer.
@@ -1277,7 +1439,8 @@ impl Client {
         peer: C,
         message_id: i32,
     ) -> Result<(), InvocationError> {
-        self.update_pinned(peer.into(), message_id, false).await
+        self.update_pinned(peer.into(), message_id, false, PinOptions::new())
+            .await
     }
 
     async fn update_pinned(
@@ -1285,11 +1448,12 @@ impl Client {
         peer: PeerRef,
         id: i32,
         pin: bool,
+        options: PinOptions,
     ) -> Result<(), InvocationError> {
         self.invoke(&tl::functions::messages::UpdatePinnedMessage {
-            silent: true,
+            silent: !options.notify,
             unpin: !pin,
-            pm_oneside: false,
+            pm_oneside: options.only_for_me,
             peer: peer.into(),
             id,
         })
@@ -1417,7 +1581,7 @@ impl Client {
                 min_id: 0,
             })
             .await?;
-        let (messages, users, chats) = unpack_messages(res);
+        let (messages, users, chats) = unpack_messages(res)?;
         let peers = self.build_peer_map(users, chats).await;
         Ok(messages
             .into_iter()

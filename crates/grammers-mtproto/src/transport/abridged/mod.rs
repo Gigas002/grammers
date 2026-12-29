@@ -74,32 +74,32 @@ impl Transport for Abridged {
         let len = buffer[0];
         let len = if len < 127 {
             header_len = 1;
-            len as i32
+            len as usize
         } else {
             if buffer.len() < 4 {
                 return Err(Error::MissingBytes);
             }
 
             header_len = 4;
-            i32::from_le_bytes(buffer[0..4].try_into().unwrap()) >> 8
+            // Unsigned, or a length with its top bit set would become negative.
+            (u32::from_le_bytes(buffer[0..4].try_into().unwrap()) >> 8) as usize
         };
 
         let len = len * 4;
-        if (buffer.len() as i32) < header_len + len {
+        if buffer.len() < header_len + len {
             return Err(Error::MissingBytes);
         }
 
-        if header_len == 1 && len >= 4 {
-            let data = i32::from_le_bytes(buffer[1..5].try_into().unwrap());
+        // A status is a packet with nothing but the negative code. Longer packets begin
+        // with the `auth_key_id`, which is just as likely to look like a negative number.
+        if len == 4 {
+            let data = i32::from_le_bytes(buffer[header_len..header_len + 4].try_into().unwrap());
             if data < 0 {
                 return Err(Error::BadStatus {
-                    status: (-data) as u32,
+                    status: data.unsigned_abs(),
                 });
             }
         }
-
-        let header_len = header_len as usize;
-        let len = len as usize;
 
         Ok(UnpackedOffset {
             data_range: header_len..header_len + len,

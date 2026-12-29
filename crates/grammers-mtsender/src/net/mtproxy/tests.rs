@@ -6,7 +6,7 @@ const HEX_DD_17: &str = "dd0102030405060708090a0b0c0d0e0f10";
 #[test]
 fn secret_parse_supports_hex_and_base64_and_redacts_debug() {
     let raw = MtProxySecret::parse(HEX_16).unwrap();
-    assert!(!raw.padded);
+    assert_eq!(raw.kind, SecretKind::Plain);
     assert_eq!(
         raw.key,
         [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
@@ -16,7 +16,7 @@ fn secret_parse_supports_hex_and_base64_and_redacts_debug() {
     assert!(!debug.contains("16"));
 
     let padded = MtProxySecret::parse(HEX_DD_17).unwrap();
-    assert!(padded.padded);
+    assert_eq!(padded.kind, SecretKind::Padded);
     assert_eq!(padded.key, raw.key);
 
     // URL-safe base64 without padding for the same 17-byte dd secret.
@@ -24,13 +24,13 @@ fn secret_parse_supports_hex_and_base64_and_redacts_debug() {
     b64_bytes.extend_from_slice(&raw.key);
     let b64 = general_purpose::URL_SAFE_NO_PAD.encode(&b64_bytes);
     let parsed_b64 = MtProxySecret::parse(&b64).unwrap();
-    assert!(parsed_b64.padded);
+    assert_eq!(parsed_b64.kind, SecretKind::Padded);
     assert_eq!(parsed_b64.key, raw.key);
 
     // Standard base64 with padding for 16-byte secret.
     let std_b64 = general_purpose::STANDARD.encode(raw.key);
     let parsed_std = MtProxySecret::parse(&std_b64).unwrap();
-    assert!(!parsed_std.padded);
+    assert_eq!(parsed_std.kind, SecretKind::Plain);
     assert_eq!(parsed_std.key, raw.key);
 }
 
@@ -39,9 +39,11 @@ fn secret_parse_rejects_invalid_and_oversized_secrets() {
     for bad in [
         "",
         "abcd",
-        "0102030405060708090a0b0c0d0e0f",     // 15 bytes
-        "ee0102030405060708090a0b0c0d0e0f10", // unsupported ee prefix without domain
-        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",   // non-hex, wrong base64 length
+        "0102030405060708090a0b0c0d0e0f",       // 15 bytes
+        "ee0102030405060708090a0b0c0d0e0f10",   // ee without a domain
+        "dd0102030405060708090a0b0c0d0e0f1011", // dd with too much
+        "aa0102030405060708090a0b0c0d0e0f10",   // 17 bytes without a known prefix
+        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",     // non-hex, wrong base64 length
     ] {
         assert_eq!(
             MtProxySecret::parse(bad).unwrap_err().kind(),
@@ -50,11 +52,33 @@ fn secret_parse_rejects_invalid_and_oversized_secrets() {
         );
     }
 
-    let too_long = "a".repeat(257);
-    assert_eq!(
-        MtProxySecret::parse(&too_long).unwrap_err().kind(),
-        ErrorKind::InvalidInput
-    );
+    let longest = format!("ee{HEX_16}{}", "61".repeat(MAX_DOMAIN_LEN));
+    assert!(MtProxySecret::parse(&longest).is_ok());
+    for too_long in [format!("{longest}61"), "a".repeat(100_000)] {
+        assert_eq!(
+            MtProxySecret::parse(&too_long).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
+fn secrets_can_have_the_domain_of_a_website() {
+    let hex = format!("ee{HEX_16}6578616d706c652e636f6d");
+    let mut bytes = vec![0xee];
+    bytes.extend(1..=16);
+    bytes.extend(b"example.com");
+    let base64 = general_purpose::URL_SAFE_NO_PAD.encode(bytes);
+    for encoded in [&hex, &hex.to_uppercase(), &base64] {
+        let secret = MtProxySecret::parse(encoded).unwrap();
+        assert_eq!(secret.domain(), Some(&b"example.com"[..]));
+        assert_eq!(secret.to_hex(), hex);
+    }
+    for hex in [HEX_16, HEX_DD_17] {
+        let secret = MtProxySecret::parse(hex).unwrap();
+        assert_eq!(secret.domain(), None);
+        assert_eq!(secret.to_hex(), hex);
+    }
 }
 
 #[test]
@@ -74,13 +98,13 @@ fn parse_url_accepts_all_supported_schemes() {
     let s1 = parse_url(&u1).unwrap();
     assert_eq!(s1.host, "127.0.0.1");
     assert_eq!(s1.port, 443);
-    assert!(!s1.secret.padded);
+    assert_eq!(s1.secret.kind, SecretKind::Plain);
 
     let u2 = Url::parse(&format!("mtp://{HEX_DD_17}@[::1]:8443")).unwrap();
     let s2 = parse_url(&u2).unwrap();
     assert_eq!(s2.host, "::1");
     assert_eq!(s2.port, 8443);
-    assert!(s2.secret.padded);
+    assert_eq!(s2.secret.kind, SecretKind::Padded);
 
     let u3 = Url::parse(&format!(
         "tg://proxy?server=proxy.example.com&port=443&secret={HEX_16}"
@@ -89,7 +113,7 @@ fn parse_url_accepts_all_supported_schemes() {
     let s3 = parse_url(&u3).unwrap();
     assert_eq!(s3.host, "proxy.example.com");
     assert_eq!(s3.port, 443);
-    assert!(!s3.secret.padded);
+    assert_eq!(s3.secret.kind, SecretKind::Plain);
 }
 
 #[test]

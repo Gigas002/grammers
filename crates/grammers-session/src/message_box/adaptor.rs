@@ -7,7 +7,7 @@
 // except according to those terms.
 
 use grammers_tl_types as tl;
-use tracing::info;
+use tracing::{info, warn};
 
 use super::defs::{Gap, Key, NO_PTS, NO_SEQ, PtsInfo, UpdatesLike};
 
@@ -383,8 +383,10 @@ pub(super) fn adapt(updates: UpdatesLike) -> Result<tl::types::UpdatesCombined, 
     }
 }
 
+/// `local_pts` is kept if the difference is too long but does not say what the new one is.
 pub(super) fn adapt_channel_difference(
     difference: tl::enums::updates::ChannelDifference,
+    local_pts: i32,
 ) -> tl::types::updates::ChannelDifference {
     match difference {
         tl::enums::updates::ChannelDifference::Empty(difference) => {
@@ -403,14 +405,10 @@ pub(super) fn adapt_channel_difference(
             tl::types::updates::ChannelDifference {
                 r#final: difference.r#final,
                 pts: match difference.dialog {
-                    tl::enums::Dialog::Dialog(d) => d
-                        .pts
-                        .expect("channelDifferenceTooLong dialog did not actually contain a pts"),
-                    tl::enums::Dialog::Folder(_) => {
-                        panic!("received a folder on channelDifferenceTooLong")
-                    }
-                    tl::enums::Dialog::Community(_) => {
-                        panic!("received a community on channelDifferenceTooLong")
+                    tl::enums::Dialog::Dialog(tl::types::Dialog { pts: Some(pts), .. }) => pts,
+                    dialog => {
+                        warn!(?dialog, "channelDifferenceTooLong without a new pts");
+                        local_pts
                     }
                 },
                 timeout: difference.timeout,
@@ -452,14 +450,6 @@ fn peer_from_input_peer(input_peer: &tl::enums::InputPeer) -> tl::enums::Peer {
     }
 }
 
-fn message_peer(message: &tl::enums::Message) -> Option<tl::enums::Peer> {
-    match message {
-        tl::enums::Message::Empty(m) => m.peer_id.clone(),
-        tl::enums::Message::Message(m) => Some(m.peer_id.clone()),
-        tl::enums::Message::Service(m) => Some(m.peer_id.clone()),
-    }
-}
-
 fn message_channel_id(message: &tl::enums::Message) -> Option<i64> {
     match message {
         tl::enums::Message::Empty(m) => match &m.peer_id {
@@ -481,17 +471,11 @@ impl PtsInfo {
     pub(super) fn from_update(update: &tl::enums::Update) -> Option<Self> {
         use tl::enums::Update::*;
         match update {
-            NewMessage(u) => {
-                assert!(!matches!(
-                    message_peer(&u.message),
-                    Some(tl::enums::Peer::Channel(_))
-                ));
-                Some(Self {
-                    key: Key::Common,
-                    pts: u.pts,
-                    count: u.pts_count,
-                })
-            }
+            NewMessage(u) => Some(Self {
+                key: Key::Common,
+                pts: u.pts,
+                count: u.pts_count,
+            }),
             MessageId(_) => None,
             DeleteMessages(u) => Some(Self {
                 key: Key::Common,
@@ -519,22 +503,16 @@ impl PtsInfo {
             ServiceNotification(_) => None,
             Privacy(_) => None,
             UserPhone(_) => None,
-            ReadHistoryInbox(u) => {
-                assert!(!matches!(u.peer, tl::enums::Peer::Channel(_)));
-                Some(Self {
-                    key: Key::Common,
-                    pts: u.pts,
-                    count: u.pts_count,
-                })
-            }
-            ReadHistoryOutbox(u) => {
-                assert!(!matches!(u.peer, tl::enums::Peer::Channel(_)));
-                Some(Self {
-                    key: Key::Common,
-                    pts: u.pts,
-                    count: u.pts_count,
-                })
-            }
+            ReadHistoryInbox(u) => Some(Self {
+                key: Key::Common,
+                pts: u.pts,
+                count: u.pts_count,
+            }),
+            ReadHistoryOutbox(u) => Some(Self {
+                key: Key::Common,
+                pts: u.pts,
+                count: u.pts_count,
+            }),
             WebPage(u) => Some(Self {
                 key: Key::Common,
                 pts: u.pts,
@@ -585,17 +563,11 @@ impl PtsInfo {
                 count: u.pts_count,
             }),
             BotCallbackQuery(_) => None,
-            EditMessage(u) => {
-                assert!(!matches!(
-                    message_peer(&u.message),
-                    Some(tl::enums::Peer::Channel(_))
-                ));
-                Some(Self {
-                    key: Key::Common,
-                    pts: u.pts,
-                    count: u.pts_count,
-                })
-            }
+            EditMessage(u) => Some(Self {
+                key: Key::Common,
+                pts: u.pts,
+                count: u.pts_count,
+            }),
             InlineBotCallbackQuery(_) => None,
             ReadChannelOutbox(_) => None,
             DraftMessage(_) => None,
@@ -636,7 +608,11 @@ impl PtsInfo {
             Theme(_) => None,
             GeoLiveViewed(_) => None,
             LoginToken => None,
-            MessagePollVote(_) => None,
+            MessagePollVote(u) => Some(Self {
+                key: Key::Secondary,
+                pts: u.qts,
+                count: 1,
+            }),
             DialogFilter(_) => None,
             DialogFilterOrder(_) => None,
             DialogFilters => None,
@@ -646,14 +622,11 @@ impl PtsInfo {
             ReadChannelDiscussionOutbox(_) => None,
             PeerBlocked(_) => None,
             ChannelUserTyping(_) => None,
-            PinnedMessages(u) => {
-                assert!(!matches!(u.peer, tl::enums::Peer::Channel(_)));
-                Some(Self {
-                    key: Key::Common,
-                    pts: u.pts,
-                    count: u.pts_count,
-                })
-            }
+            PinnedMessages(u) => Some(Self {
+                key: Key::Common,
+                pts: u.pts,
+                count: u.pts_count,
+            }),
             PinnedChannelMessages(u) => Some(Self {
                 key: Key::Channel(u.channel_id),
                 pts: u.pts,
@@ -732,7 +705,11 @@ impl PtsInfo {
             DeleteQuickReply(_) => None,
             QuickReplyMessage(_) => None,
             DeleteQuickReplyMessages(_) => None,
-            BotBusinessConnect(_) => None,
+            BotBusinessConnect(u) => Some(Self {
+                key: Key::Secondary,
+                pts: u.qts,
+                count: 1,
+            }),
             BotNewBusinessMessage(u) => Some(Self {
                 key: Key::Secondary,
                 pts: u.qts,
@@ -746,7 +723,7 @@ impl PtsInfo {
             BotDeleteBusinessMessage(u) => Some(Self {
                 key: Key::Secondary,
                 pts: u.qts,
-                count: u.messages.len() as i32,
+                count: 1, // regardless of how many messages were deleted
             }),
             StarsBalance(_) => None,
             BusinessBotCallbackQuery(_) => None,
@@ -754,9 +731,32 @@ impl PtsInfo {
             BotPurchasedPaidMedia(u) => Some(Self {
                 key: Key::Secondary,
                 pts: u.qts,
-                count: 1, // TODO unsure if 1
+                count: 1,
             }),
             PaidReactionPrivacy(_) => None,
+            ManagedBot(u) => Some(Self {
+                key: Key::Secondary,
+                pts: u.qts,
+                count: 1,
+            }),
+            BotGuestChatQuery(u) => Some(Self {
+                key: Key::Secondary,
+                pts: u.qts,
+                count: 1,
+            }),
+            BotStarsSubscription(u) => Some(Self {
+                key: Key::Secondary,
+                pts: u.qts,
+                count: 1,
+            }),
+            MessageWidgetData(u) => Some(Self {
+                key: match &u.peer {
+                    tl::enums::Peer::Channel(channel) => Key::Channel(channel.channel_id),
+                    _ => Key::Common,
+                },
+                pts: u.pts,
+                count: u.pts_count,
+            }),
             _ => None,
         }
         .filter(|info| info.pts != NO_PTS)

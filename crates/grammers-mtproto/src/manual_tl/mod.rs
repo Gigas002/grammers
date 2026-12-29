@@ -8,10 +8,11 @@
 
 //! This module contains additional, manual structures for some TL types.
 
-use std::io::Write;
+use std::io::{Read, Write};
 
 use flate2::Compression;
-use flate2::write::{GzDecoder, GzEncoder};
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
 use grammers_crypto::MAX_PADDING_LEN;
 use grammers_tl_types::{self as tl, Cursor, Deserializable, Identifiable, Serializable};
 
@@ -85,10 +86,10 @@ impl Deserializable for Message {
         let msg_id = i64::deserialize(buf)?;
         let seq_no = i32::deserialize(buf)?;
 
-        let len = i32::deserialize(buf)?;
-        assert!(len >= 0);
-        let len = len as usize;
-        assert!(len < Message::MAX_BODY_SIZE);
+        // `MAX_BODY_SIZE` is a limit for what clients send. Answers can be larger, such as a
+        // 1 MiB part of a file.
+        let len = usize::try_from(i32::deserialize(buf)?)
+            .map_err(|_| tl::deserialize::Error::UnexpectedEof)?;
         let mut body = vec![0; len];
         buf.read_exact(&mut body)?;
 
@@ -173,9 +174,8 @@ impl Deserializable for MessageContainer {
             return Err(tl::deserialize::Error::UnexpectedConstructor { id: constructor_id });
         }
 
-        let len = i32::deserialize(buf)?;
-        assert!(len >= 0);
-        let len = len as usize;
+        let len = usize::try_from(i32::deserialize(buf)?)
+            .map_err(|_| tl::deserialize::Error::UnexpectedEof)?;
         let mut messages = Vec::with_capacity(len.min(Self::MAXIMUM_LENGTH));
         for _ in 0..len {
             messages.push(Message::deserialize(buf)?);
@@ -213,6 +213,10 @@ pub(crate) struct GzipPacked {
 }
 
 impl GzipPacked {
+    /// The most memory a single packed object may use. The largest answers take a few megabytes,
+    /// but data that fits in a packet can unpack to a gigabyte.
+    pub const MAX_UNPACKED_SIZE: usize = 64 * 1024 * 1024;
+
     pub fn new(unpacked_data: &[u8]) -> Self {
         let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
         // Safe to unwrap, in-memory data should not fail
@@ -221,15 +225,21 @@ impl GzipPacked {
         Self { packed_data }
     }
 
+    /// Fails if the data is not valid, or if it's larger than [`Self::MAX_UNPACKED_SIZE`].
     pub fn decompress(&self) -> Result<Vec<u8>, mtp::DeserializeError> {
-        let writer = Vec::new();
-        let mut decoder = GzDecoder::new(writer);
-        decoder
-            .write_all(&self.packed_data[..])
+        self.decompress_up_to(Self::MAX_UNPACKED_SIZE)
+    }
+
+    fn decompress_up_to(&self, max_size: usize) -> Result<Vec<u8>, mtp::DeserializeError> {
+        let mut unpacked_data = Vec::new();
+        GzDecoder::new(&self.packed_data[..])
+            .take(max_size as u64 + 1)
+            .read_to_end(&mut unpacked_data)
             .map_err(|_| mtp::DeserializeError::DecompressionFailed)?;
-        decoder
-            .finish()
-            .map_err(|_| mtp::DeserializeError::DecompressionFailed)
+        if unpacked_data.len() > max_size {
+            return Err(mtp::DeserializeError::DecompressionFailed);
+        }
+        Ok(unpacked_data)
     }
 }
 

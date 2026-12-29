@@ -67,7 +67,7 @@ impl Client {
             return Ok(Vec::new());
         }
 
-        let (messages, users, chats) = unpack_messages(res);
+        let (messages, users, chats) = unpack_messages(res)?;
         let peers = self.build_peer_map(users, chats).await;
         Ok(messages
             .into_iter()

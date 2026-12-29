@@ -28,6 +28,7 @@ outside the repository, never in it.
 | Know how code must be structured (always) | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | Know the crates and what may depend on what (a rule, checked by a gate) | [crates/README.md](crates/README.md), each crate's `README.md` |
 | Know why something is the way it is | [docs/DECISIONS.md](docs/DECISIONS.md) |
+| Know what TDLib has that is missing here | [docs/PARITY.md](docs/PARITY.md) |
 | Audit the project | [docs/agents/AUDIT.md](docs/agents/AUDIT.md), [docs/templates/AUDIT.md](docs/templates/AUDIT.md) |
 | Prepare a release | [docs/agents/RELEASE.md](docs/agents/RELEASE.md) |
 | Find the last audit's results | [docs/AUDIT.md](docs/AUDIT.md) |

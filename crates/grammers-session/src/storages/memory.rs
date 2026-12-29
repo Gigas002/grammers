@@ -81,13 +81,29 @@ impl Session for MemorySession {
     }
 
     fn peer(&self, peer: PeerId) -> BoxFuture<'_, Result<Option<PeerInfo>, MemorySessionError>> {
-        Box::pin(async move { Ok(self.data()?.peer_infos.get(&peer).cloned()) })
+        Box::pin(async move {
+            let data = self.data()?;
+            Ok(if peer == PeerId::self_user() {
+                data.peer_infos.values().find(|info| info.is_self())
+            } else {
+                data.peer_infos.get(&peer)
+            }
+            .cloned())
+        })
     }
 
     fn cache_peer(&self, peer: PeerInfo) -> BoxFuture<'_, Result<(), MemorySessionError>> {
         Box::pin(async move {
-            self.data()?
-                .peer_infos
+            let mut data = self.data()?;
+            if peer.is_self() {
+                // There can only be one, but the session may have been used with another account.
+                for info in data.peer_infos.values_mut() {
+                    if let PeerInfo::User { is_self, .. } = info {
+                        *is_self = is_self.and(Some(false));
+                    }
+                }
+            }
+            data.peer_infos
                 .entry(peer.id())
                 .or_insert_with(|| peer.clone())
                 .extend_info(&peer);

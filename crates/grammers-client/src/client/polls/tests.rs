@@ -1,3 +1,5 @@
+use grammers_tl_types::{Deserializable, Serializable};
+
 use super::*;
 
 #[test]
@@ -8,6 +10,10 @@ fn new_poll_and_todo_builders_produce_valid_input_media() {
     poll.solution = Some("Memory safety!".into());
 
     let raw = poll.into_input_media(42);
+    assert_eq!(
+        tl::enums::InputMedia::from_bytes(&raw.to_bytes()).as_ref(),
+        Ok(&raw)
+    );
     match raw {
         tl::enums::InputMedia::Poll(p) => {
             let tl::enums::Poll::Poll(inner) = p.poll;
