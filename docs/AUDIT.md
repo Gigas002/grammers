@@ -224,11 +224,10 @@ nothing here contacts Telegram.
 ## 8. Left open
 
 - **CDN downloads can't work with Telegram's CDN.** The keys that `help.getCdnConfig` returns
-  are not used in the handshake with those datacenters, which don't have the usual ones.
-  Doing it means that the pool has to know about keys for each datacenter. Until then the
-  feature is documented as incomplete.
-- **Banned channels in the lists of participants.** `Participant` always has a user, so
-  they're skipped with a warning. Returning them changes a public type.
+  were not used in the handshake with those datacenters, which don't have the usual ones.
+  Done since the audit.
+- **Banned channels in the lists of participants.** `Participant` always had a user, so
+  they were skipped with a warning. Returning them changes a public type. Done since the audit.
 - **Text in generated Markdown is not escaped.** Unlike with HTML, there's no harm beyond the
   format, and escaping everything makes ordinary messages harder to read.
 - **Encryption keys from passphrases.** Encrypted sessions derive the key with SHA-256, which
