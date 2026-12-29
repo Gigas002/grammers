@@ -242,7 +242,7 @@ impl DownloadIter {
         self
     }
 
-    /// Starts downloading from `offset` bytes (must be non-negative and divisible by [`MIN_CHUNK_SIZE`]).
+    /// Starts downloading from `offset` bytes (must be non-negative and divisible by `MIN_CHUNK_SIZE`).
     #[cfg(feature = "transfers")]
     pub fn from_offset(mut self, offset: i64) -> Result<Self, io::Error> {
         if offset < 0 || offset % i64::from(MIN_CHUNK_SIZE) != 0 {
@@ -264,7 +264,7 @@ impl DownloadIter {
 
     /// Streams an arbitrary half-open byte range `[start, end_exclusive)`.
     ///
-    /// Underlying MTProto requests are aligned to [`MIN_CHUNK_SIZE`] boundaries with `precise = true`,
+    /// Underlying MTProto requests are aligned to `MIN_CHUNK_SIZE` boundaries with `precise = true`,
     /// and leading/trailing bytes outside `[start, end_exclusive)` are trimmed transparently.
     #[cfg(feature = "transfers")]
     pub fn byte_range(mut self, start: i64, end_exclusive: i64) -> Result<Self, io::Error> {
@@ -629,7 +629,7 @@ impl Client {
 
     /// Resumable download writing to `<path>.part` and atomically renaming to `path` on completion.
     ///
-    /// If `<path>.part` already exists, resumes from the largest [`MIN_CHUNK_SIZE`]-aligned offset
+    /// If `<path>.part` already exists, resumes from the largest `MIN_CHUNK_SIZE`-aligned offset
     /// already on disk. Cancellation preserves `<path>.part` so a future call can resume.
     #[cfg(all(feature = "fs", feature = "transfers"))]
     pub async fn download_resumable<D: Downloadable, P: AsRef<Path>>(
