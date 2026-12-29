@@ -32,7 +32,7 @@ fn utf16_utf8_surrogate_and_zwj_boundaries() {
 }
 
 #[test]
-fn decode_and_encode_all_layer_237_entities() {
+fn decode_and_encode_all_layer_238_entities() {
     let text = "Hello 🦀 world!";
     let flags = FormattedDateFlags {
         relative: false,

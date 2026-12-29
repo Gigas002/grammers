@@ -95,7 +95,7 @@
 //! - `fs`: Enables `tokio/fs` feature.
 //!
 //! ## Optional feature flags
-//! - `entities`: Enables typed Layer 237 message entity codec, safe UTF-16/UTF-8 conversion, and Telegram-flavor Markdown parsing.
+//! - `entities`: Enables typed Layer 238 message entity codec, safe UTF-16/UTF-8 conversion, and Telegram-flavor Markdown parsing.
 //! - `markdown`: Enables CommonMark Markdown to MessageEntity parsing (implies `entities`).
 //! - `html`: Enables HTML to MessageEntity parsing (implies `entities`).
 //! - `auth-extended`: Enables QR login, email verification, login code resend, and nearest-DC discovery.
@@ -107,7 +107,7 @@
 //! - `topics`: Enables forum topics CRUD and pagination.
 //! - `contacts`: Enables contacts listing, add/delete, and phone-book import.
 //! - `scheduling`: Enables scheduled message listing, immediate send, and deletion.
-//! - `polls`: Enables polls, quizzes, voting, and Layer 237 collaborative to-do lists.
+//! - `polls`: Enables polls, quizzes, voting, and Layer 238 collaborative to-do lists.
 //! - `bots-extended`: Enables `/start` deep links, bot command extraction, and callback button answers.
 //! - `peer-admin`: Enables group/channel creation, administration, invite links, join requests, and admin log.
 //! - `proxy`: Enables `grammers-mtsender/proxy` feature.

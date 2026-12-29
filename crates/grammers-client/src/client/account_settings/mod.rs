@@ -17,7 +17,7 @@ use grammers_tl_types as tl;
 
 use super::Client;
 
-/// Privacy setting key covering all Layer 237 `InputPrivacyKey` variants.
+/// Privacy setting key covering all Layer 238 `InputPrivacyKey` variants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PrivacyKey {
     StatusTimestamp,

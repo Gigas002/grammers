@@ -6,7 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! Typed Layer 237 message entity conversion, safe UTF-16/UTF-8 offset helpers,
+//! Typed Layer 238 message entity conversion, safe UTF-16/UTF-8 offset helpers,
 //! and Telegram-flavor Markdown parsing.
 
 #![cfg(feature = "entities")]
@@ -28,7 +28,7 @@ pub struct FormattedDateFlags {
     pub day_of_week: bool,
 }
 
-/// Typed representation of every Layer 237 `MessageEntity` variant.
+/// Typed representation of every Layer 238 `MessageEntity` variant.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EntityKind {
     Unknown,
@@ -372,7 +372,7 @@ pub fn encode_entities(text: &str, entities: &[TypedEntity]) -> Vec<tl::enums::M
     out
 }
 
-/// Parse Telegram-flavor Markdown into plain text and Layer 237 [`tl::enums::MessageEntity`] values.
+/// Parse Telegram-flavor Markdown into plain text and Layer 238 [`tl::enums::MessageEntity`] values.
 ///
 /// Matches Telegram Desktop / TDLib inline syntax while preserving single newlines verbatim:
 /// - `**bold**` -> Bold
