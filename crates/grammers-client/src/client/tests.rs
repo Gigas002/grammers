@@ -8,7 +8,7 @@
 
 //! Tests of the methods in the files of this module, against a server in the same machine.
 
-use grammers_session::types::{PeerId, PeerRef};
+use grammers_session::types::{PeerId, PeerRef, UpdateState};
 use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
 
 use crate::test_server::{self, SELF_ID, message, messages_slice};
@@ -349,4 +349,37 @@ async fn dialogs_without_information_of_the_peer_do_not_panic() {
     assert_eq!(dialog.peer_ref().id, without_hash);
     assert_eq!(dialog.last_message.unwrap().text(), "b");
     assert!(dialogs.next().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn dialogs_only_set_the_update_state_of_new_channels() {
+    let client = test_server::client(|_, _| {
+        dialogs(
+            vec![
+                dialog(PeerId::channel_unchecked(1), Some(20)),
+                dialog(PeerId::channel_unchecked(2), Some(20)),
+            ],
+            vec![],
+            vec![],
+            vec![],
+        )
+    })
+    .await;
+    let session = &client.0.session;
+    session
+        .set_update_state(UpdateState::Channel { id: 1, pts: 10 })
+        .await
+        .unwrap();
+
+    client.iter_dialogs().next().await.unwrap();
+
+    let mut channels = session.updates_state().await.unwrap().channels;
+    channels.sort_by_key(|channel| channel.id);
+    assert_eq!(
+        channels
+            .iter()
+            .map(|channel| (channel.id, channel.pts))
+            .collect::<Vec<_>>(),
+        [(1, 10), (2, 20)]
+    );
 }
