@@ -12,9 +12,8 @@ use crate::types::{DcOption, PeerId, PeerInfo, UpdateState, UpdatesState};
 
 /// The main interface to interact with the different [`crate::storages`].
 ///
-/// All methods are synchronous and currently infallible because clients
-/// are not equipped to deal with the arbitrary errors that a dynamic
-/// `Session` could produce. This may change in the future.
+/// The methods needed by every request are synchronous, so storages must cache their values.
+/// Everything else may be asynchronous, and all methods can fail.
 ///
 /// A newly-created storage should return the same values that
 /// [crate::SessionData::default] would produce.
@@ -62,15 +61,21 @@ pub trait Session: Send + Sync + 'static {
     ///
     /// By default, this uses [`Session::peer`] to retrieve the [`PeerAuth`](crate::types::PeerAuth).
     ///
+    /// The reference has the real identity of the peer, even when querying for
+    /// [`PeerId::self_user`].
+    ///
     /// If you want to obtain a `PeerRef` from a `PeerId` regardless of whether it is cached
     /// in the session or not, you can pair this method with [`PeerId::to_ambient_ref`].
     fn peer_ref(&self, peer: PeerId) -> BoxFuture<'_, Result<Option<PeerRef>, Self::Error>> {
         Box::pin(async move {
-            Ok(self
-                .peer(peer)
-                .await?
-                .and_then(|info| info.auth())
-                .map(|auth| PeerRef { id: peer, auth }))
+            // Not the ID that was asked for, as that may be `PeerId::self_user`, and this is meant
+            // to return the full reference.
+            Ok(self.peer(peer).await?.and_then(|info| {
+                info.auth().map(|auth| PeerRef {
+                    id: info.id(),
+                    auth,
+                })
+            }))
         })
     }
 

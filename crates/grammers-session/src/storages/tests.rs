@@ -19,7 +19,8 @@ use crate::storages::SqliteSession;
 use crate::storages::TursoSession;
 use crate::storages::{MemorySession, erase};
 use crate::types::{
-    ChannelKind, ChannelState, DcOption, PeerAuth, PeerId, PeerInfo, UpdateState, UpdatesState,
+    ChannelKind, ChannelState, DcOption, PeerAuth, PeerId, PeerInfo, PeerRef, UpdateState,
+    UpdatesState,
 };
 use crate::{BoxFuture, DEFAULT_DC, KNOWN_DC_OPTIONS, Session};
 
@@ -107,6 +108,13 @@ where
     assert_eq!(
         session.peer(PeerId::self_user()).await.unwrap(),
         Some(new_self)
+    );
+    assert_eq!(
+        session.peer_ref(PeerId::self_user()).await.unwrap(),
+        Some(PeerRef {
+            id: PeerId::user_unchecked(2),
+            auth: PeerAuth::from_hash(-2),
+        })
     );
     assert_eq!(
         session.peer(PeerId::user_unchecked(1)).await.unwrap(),
