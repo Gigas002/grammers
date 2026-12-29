@@ -6,6 +6,9 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -124,7 +127,6 @@ impl UpdatesReceiver {
         let session = self.session.clone();
 
         if self.should_get_state {
-            self.should_get_state = false;
             match self.invoke(&tl::functions::updates::GetState {}).await {
                 Ok(tl::enums::updates::State::State(state)) => {
                     session
@@ -144,6 +146,8 @@ impl UpdatesReceiver {
                     // `message_box` will try to correct its state as updates arrive.
                 }
             }
+            // Only once it's done, as this future may be dropped while waiting.
+            self.should_get_state = false;
         }
 
         loop {
