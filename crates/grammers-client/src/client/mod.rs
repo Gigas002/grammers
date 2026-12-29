@@ -44,6 +44,8 @@ mod reactions;
 mod scheduling;
 #[cfg(feature = "stickers")]
 mod stickers;
+#[cfg(feature = "stories")]
+mod stories;
 #[cfg(feature = "topics")]
 mod topics;
 #[cfg(feature = "transcribe")]
@@ -105,6 +107,12 @@ pub use reactions::{
 pub use scheduling::ScheduleTime;
 #[cfg(feature = "stickers")]
 pub use stickers::{StickerItem, StickerSetContents, StickerSetSelector, StickerSetSummary};
+#[cfg(feature = "stories")]
+pub use stories::{
+    AllStoriesResponse, NewStory, PeerStoriesFeed, StoriesPage, StoriesStealthModeInfo,
+    StoryAlbumInfo, StoryAlbumsResponse, StoryDetails, StoryEdit, StoryEntry, StoryViewerInfo,
+    StoryViewsPage, StoryViewsSummary,
+};
 #[cfg(feature = "topics")]
 pub use topics::{ForumTopicInfo, ForumTopicsPage};
 #[cfg(feature = "transcribe")]
