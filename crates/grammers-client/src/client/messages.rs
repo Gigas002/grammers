@@ -148,7 +148,7 @@ fn input_reply_to(reply_to_msg_id: i32) -> tl::enums::InputReplyTo {
 /// Flatten a `messages.Messages` response into its messages, users and chats.
 ///
 /// Panics on `NotModified`, which is only returned when a non-zero `hash` was sent.
-fn unpack_messages(
+pub(crate) fn unpack_messages(
     res: tl::enums::messages::Messages,
 ) -> (
     Vec<tl::enums::Message>,
@@ -762,8 +762,8 @@ impl Client {
 
         medias.retain(|media| media.media.is_some());
 
-        let first_media_reply_to = match medias.first() {
-            Some(media) => media.reply_to,
+        let (first_media_reply_to, first_media_silent) = match medias.first() {
+            Some(media) => (media.reply_to, media.silent),
             None => {
                 return Err(InvocationError::Dropped(
                     "No media left after filtering out empty media.",
@@ -779,6 +779,7 @@ impl Client {
                         .text(first_media.caption)
                         .fmt_entities(first_media.entities)
                         .reply_to(first_media.reply_to)
+                        .silent(first_media.silent)
                         .media(first_media.media.unwrap()),
                 )
                 .await
@@ -804,7 +805,7 @@ impl Client {
 
         let updates = self
             .invoke(&tl::functions::messages::SendMultiMedia {
-                silent: false,
+                silent: first_media_silent,
                 background: false,
                 clear_draft: false,
                 peer: peer.into(),
@@ -1394,5 +1395,47 @@ impl Client {
             })
             .await?;
         Ok(Media::from_raw(media))
+    }
+
+    /// Fetch unread messages that mention the current user in `peer` (`messages.getUnreadMentions`).
+    pub async fn get_unread_mentions<C: Into<PeerRef>>(
+        &self,
+        peer: C,
+        top_msg_id: Option<i32>,
+        offset_id: i32,
+        limit: i32,
+    ) -> Result<Vec<Message>, InvocationError> {
+        let peer = peer.into();
+        let res = self
+            .invoke(&tl::functions::messages::GetUnreadMentions {
+                peer: peer.into(),
+                top_msg_id,
+                offset_id,
+                add_offset: 0,
+                limit: limit.clamp(1, MAX_LIMIT as i32),
+                max_id: 0,
+                min_id: 0,
+            })
+            .await?;
+        let (messages, users, chats) = unpack_messages(res);
+        let peers = self.build_peer_map(users, chats).await;
+        Ok(messages
+            .into_iter()
+            .map(|m| Message::from_raw(self, m, Some(peer), peers.handle()))
+            .collect())
+    }
+
+    /// Mark unread mentions in `peer` (optionally scoped to a forum topic) as read.
+    pub async fn read_mentions<C: Into<PeerRef>>(
+        &self,
+        peer: C,
+        top_msg_id: Option<i32>,
+    ) -> Result<(), InvocationError> {
+        self.invoke(&tl::functions::messages::ReadMentions {
+            peer: peer.into().into(),
+            top_msg_id,
+        })
+        .await
+        .map(drop)
     }
 }

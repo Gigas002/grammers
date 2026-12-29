@@ -60,10 +60,10 @@ pub fn parse_html_message(message: &str) -> (String, Vec<tl::enums::MessageEntit
                     n if n == tag!("i") || n == tag!("em") => {
                         entities.push(tl::types::MessageEntityItalic { offset, length }.into());
                     }
-                    n if n == tag!("s") || n == tag!("del") => {
+                    n if n == tag!("s") || n == tag!("del") || n == tag!("strike") => {
                         entities.push(tl::types::MessageEntityStrike { offset, length }.into());
                     }
-                    tag!("u") => {
+                    n if n == tag!("u") || n == tag!("ins") => {
                         entities.push(tl::types::MessageEntityUnderline { offset, length }.into());
                     }
                     tag!("blockquote") => {
@@ -78,8 +78,24 @@ pub fn parse_html_message(message: &str) -> (String, Vec<tl::enums::MessageEntit
                             .into(),
                         );
                     }
-                    tag!("details") => {
+                    n if n == tag!("details") || &*n == "tg-spoiler" => {
                         entities.push(tl::types::MessageEntitySpoiler { offset, length }.into());
+                    }
+                    n if &*n == "tg-emoji" => {
+                        if let Some(doc_id) = attrs
+                            .into_iter()
+                            .find(|a| &*a.name.local == "emoji-id")
+                            .and_then(|a| a.value.parse::<i64>().ok())
+                        {
+                            entities.push(
+                                tl::types::MessageEntityCustomEmoji {
+                                    offset,
+                                    length,
+                                    document_id: doc_id,
+                                }
+                                .into(),
+                            );
+                        }
                     }
                     tag!("code") => {
                         match entities.iter_mut().next_back() {
@@ -118,8 +134,9 @@ pub fn parse_html_message(message: &str) -> (String, Vec<tl::enums::MessageEntit
                             .map(|a| a.value.to_string())
                             .unwrap_or_else(|| "".to_string());
 
-                        if let Some(id_str) = url.strip_prefix(MENTION_URL_PREFIX) {
-                            let user_id = id_str.parse::<i64>().unwrap();
+                        if let Some(id_str) = url.strip_prefix(MENTION_URL_PREFIX)
+                            && let Ok(user_id) = id_str.parse::<i64>()
+                        {
                             entities.push(
                                 tl::types::MessageEntityMentionName {
                                     offset,
@@ -159,17 +176,20 @@ pub fn parse_html_message(message: &str) -> (String, Vec<tl::enums::MessageEntit
                     n if n == tag!("i") || n == tag!("em") => {
                         update_entity_len!(Italic(offset) in entities);
                     }
-                    n if n == tag!("s") || n == tag!("del") => {
+                    n if n == tag!("s") || n == tag!("del") || n == tag!("strike") => {
                         update_entity_len!(Strike(offset) in entities);
                     }
-                    tag!("u") => {
+                    n if n == tag!("u") || n == tag!("ins") => {
                         update_entity_len!(Underline(offset) in entities);
                     }
                     tag!("blockquote") => {
                         update_entity_len!(Blockquote(offset) in entities);
                     }
-                    tag!("details") => {
+                    n if n == tag!("details") || &*n == "tg-spoiler" => {
                         update_entity_len!(Spoiler(offset) in entities);
+                    }
+                    n if &*n == "tg-emoji" => {
+                        update_entity_len!(CustomEmoji(offset) in entities);
                     }
                     tag!("code") => {
                         match entities.iter_mut().next_back() {
@@ -185,14 +205,24 @@ pub fn parse_html_message(message: &str) -> (String, Vec<tl::enums::MessageEntit
                         update_entity_len!(Pre(offset) in entities);
                     }
                     tag!("a") => {
-                        match entities.iter_mut().next_back() {
-                            // If the previous url is a mention, don't close with `</a>`;
-                            Some(tl::enums::MessageEntity::MentionName(_)) => {
-                                update_entity_len!(MentionName(offset) in entities);
-                            }
-                            _ => {
-                                update_entity_len!(TextUrl(offset) in entities);
-                            }
+                        let is_mention = entities
+                            .iter()
+                            .rev()
+                            .find_map(|e| match e {
+                                tl::enums::MessageEntity::MentionName(m) if m.length == 0 => {
+                                    Some(true)
+                                }
+                                tl::enums::MessageEntity::TextUrl(u) if u.length == 0 => {
+                                    Some(false)
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or(false);
+
+                        if is_mention {
+                            update_entity_len!(MentionName(offset) in entities);
+                        } else {
+                            update_entity_len!(TextUrl(offset) in entities);
                         }
                     }
                     tag!("time") => {
@@ -261,6 +291,7 @@ pub fn generate_html_message(message: &str, entities: &[tl::enums::MessageEntity
                 ME::Blockquote(_) => 2,
                 ME::Spoiler(_) => 2,
                 ME::FormattedDate(_) => 8,
+                ME::CustomEmoji(_) => 4,
                 _ => 0,
             })
             .sum(),
@@ -390,7 +421,18 @@ pub fn generate_html_message(message: &str, entities: &[tl::enums::MessageEntity
                     insertions.push((after(i, 0, e.offset + e.length), Segment::Fixed("</time>")));
                 }
             }
-            ME::CustomEmoji(_) => {}
+            ME::CustomEmoji(e) => {
+                insertions.push((
+                    before(i, 0, e.offset),
+                    Segment::Fixed("<tg-emoji emoji-id=\""),
+                ));
+                insertions.push((before(i, 1, e.offset), Segment::Number(e.document_id)));
+                insertions.push((before(i, 2, e.offset), Segment::Fixed("\">")));
+                insertions.push((
+                    after(i, 0, e.offset + e.length),
+                    Segment::Fixed("</tg-emoji>"),
+                ));
+            }
             ME::DiffInsert(_) => {}
             ME::DiffReplace(_) => {}
             ME::DiffDelete(_) => {}

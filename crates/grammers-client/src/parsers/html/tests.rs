@@ -332,3 +332,69 @@ fn parse_then_unparse_time_with_format() {
     let expected = "Some <time datetime=\"2026-09-27T10:13:14Z\" data-format=\"wDt\">time</time>";
     assert_eq!(generated, expected);
 }
+
+#[test]
+fn parse_tg_spoiler_custom_emoji_and_aliases() {
+    let html = "<tg-spoiler>secret</tg-spoiler> <tg-emoji emoji-id=\"555\">🦀</tg-emoji> <ins>u</ins> <strike>s</strike>";
+    let (text, entities) = parse_html_message(html);
+    assert_eq!(text, "secret 🦀 u s");
+    assert_eq!(
+        entities,
+        vec![
+            tl::types::MessageEntitySpoiler {
+                offset: 0,
+                length: 6
+            }
+            .into(),
+            tl::types::MessageEntityCustomEmoji {
+                offset: 7,
+                length: 2,
+                document_id: 555,
+            }
+            .into(),
+            tl::types::MessageEntityUnderline {
+                offset: 10,
+                length: 1,
+            }
+            .into(),
+            tl::types::MessageEntityStrike {
+                offset: 12,
+                length: 1,
+            }
+            .into(),
+        ]
+    );
+
+    let generated = generate_html_message(&text, &entities);
+    assert!(generated.contains("<tg-emoji emoji-id=\"555\">🦀</tg-emoji>"));
+}
+
+#[test]
+fn html_malformed_inputs_never_panic() {
+    let (text, entities) = parse_html_message(
+        "</b></i></a><a href=\"tg://user?id=abc\">bad</a><a href=\"tg://user?id=42\"><b>ok</b></a>",
+    );
+    assert_eq!(text, "badok");
+    assert_eq!(
+        entities,
+        vec![
+            tl::types::MessageEntityTextUrl {
+                offset: 0,
+                length: 3,
+                url: "tg://user?id=abc".to_string(),
+            }
+            .into(),
+            tl::types::MessageEntityMentionName {
+                offset: 3,
+                length: 2,
+                user_id: 42,
+            }
+            .into(),
+            tl::types::MessageEntityBold {
+                offset: 3,
+                length: 2,
+            }
+            .into(),
+        ]
+    );
+}

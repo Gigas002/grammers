@@ -95,9 +95,31 @@
 //! - `fs`: Enables `tokio/fs` feature.
 //!
 //! ## Optional feature flags
-//! - `markdown`: Enables Markdown to MessageEntity parsing.
-//! - `html`: Enables HTML to MessageEntity parsing.
+//! - `entities`: Enables typed Layer 238 message entity codec, safe UTF-16/UTF-8 conversion, and Telegram-flavor Markdown parsing.
+//! - `markdown`: Enables CommonMark Markdown to MessageEntity parsing (implies `entities`).
+//! - `html`: Enables HTML to MessageEntity parsing (implies `entities`).
+//! - `auth-extended`: Enables QR login, email verification, login code resend, and nearest-DC discovery.
+//! - `reactions`: Enables reaction discovery, per-emoji toggling, and who-reacted listing.
+//! - `stickers`: Enables sticker sets, recent stickers, saved GIFs, and sticker sending.
+//! - `inline-bots`: Enables full inline result classification and extended send options.
+//! - `account-settings`: Enables privacy rules, notification settings, reports, active sessions, web authorizations, and 2FA cloud password settings.
+//! - `folders`: Enables chat folders, shareable folder links (`chatlists.*`), and Saved Messages sub-dialogs.
+//! - `topics`: Enables forum topics CRUD and pagination.
+//! - `contacts`: Enables contacts listing, add/delete, and phone-book import.
+//! - `scheduling`: Enables scheduled message listing, immediate send, and deletion.
+//! - `polls`: Enables polls, quizzes, voting, and Layer 238 collaborative to-do lists.
+//! - `bots-extended`: Enables `/start` deep links, bot command extraction, and callback button answers.
+//! - `peer-admin`: Enables group/channel creation, administration, invite links, join requests, and admin log.
+//! - `translate`: Enables message/text translation (`messages.translateText`, `messages.togglePeerTranslations`).
+//! - `transcribe`: Enables voice/video-note audio transcription (`messages.transcribeAudio`, `messages.transcribeAudioFile`, `messages.rateTranscribedAudio`).
+//! - `passkeys`: Enables WebAuthn passkey login and account management (`auth.*Passkey*`, `account.*Passkey*`).
+//! - `calls`: Enables 1:1 VoIP and group/conference call signaling (`phone.*`) without WebRTC/C++ dependencies.
+//! - `stories`: Enables Telegram Stories reading, reacting, publishing, editing, stealth mode, viewer lists, and albums (`stories.*`).
 //! - `proxy`: Enables `grammers-mtsender/proxy` feature.
+//! - `scheduler`: Enables `grammers-mtsender/scheduler` priority request scheduler.
+//! - `cdn`: Enables MTProto S6 CDN file download decryption and SHA-256 verification.
+//! - `transfers`: Enables resumable `.part` downloads, progress/cancel hooks, and `FILE_REFERENCE_EXPIRED` refresh.
+//! - `desktop-updates`: Enables typed desktop state-sync update decoding.
 //! - `parse_invite_link`: Enables invite url parsing.
 
 #![forbid(unsafe_code)]
@@ -105,7 +127,7 @@
 pub mod client;
 pub mod media;
 pub mod message;
-#[cfg(any(feature = "markdown", feature = "html"))]
+#[cfg(any(feature = "entities", feature = "markdown", feature = "html"))]
 pub mod parsers;
 pub mod peer;
 pub mod update;

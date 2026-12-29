@@ -159,3 +159,93 @@ fn parse_then_unparse_overlapping() {
     let generated = generate_markdown_message(&text, &entities);
     assert_eq!(generated, markdown);
 }
+
+#[test]
+fn parse_strike_spoiler_and_blockquote() {
+    let (text, entities) = parse_markdown_message("~~strike~~ and ||secret||");
+    assert_eq!(text, "strike and secret");
+    assert_eq!(
+        entities,
+        vec![
+            tl::types::MessageEntityStrike {
+                offset: 0,
+                length: 6
+            }
+            .into(),
+            tl::types::MessageEntitySpoiler {
+                offset: 11,
+                length: 6
+            }
+            .into(),
+        ]
+    );
+    assert_eq!(
+        generate_markdown_message(&text, &entities),
+        "~~strike~~ and ||secret||"
+    );
+
+    let (qtext, qentities) = parse_markdown_message("> quoted text");
+    assert_eq!(qtext, "quoted text");
+    assert_eq!(
+        qentities,
+        vec![
+            tl::types::MessageEntityBlockquote {
+                offset: 0,
+                length: 11,
+                collapsed: false,
+            }
+            .into()
+        ]
+    );
+    assert_eq!(
+        generate_markdown_message(&qtext, &qentities),
+        "> quoted text"
+    );
+}
+
+#[test]
+fn malformed_mention_and_zero_user_id_never_panic() {
+    let (text, entities) = parse_markdown_message("[bad](tg://user?id=notanumber)");
+    assert_eq!(text, "bad");
+    assert_eq!(
+        entities,
+        vec![
+            tl::types::MessageEntityTextUrl {
+                offset: 0,
+                length: 3,
+                url: "tg://user?id=notanumber".to_string(),
+            }
+            .into()
+        ]
+    );
+
+    // user_id == 0 and i64::MIN previously panicked in ilog10()
+    let zero_mention: Vec<tl::enums::MessageEntity> = vec![
+        tl::types::MessageEntityMentionName {
+            offset: 0,
+            length: 1,
+            user_id: 0,
+        }
+        .into(),
+        tl::types::MessageEntityMentionName {
+            offset: 1,
+            length: 1,
+            user_id: i64::MIN,
+        }
+        .into(),
+    ];
+    let rendered = generate_markdown_message("ab", &zero_mention);
+    assert!(rendered.contains("tg://user?id=0"));
+    assert!(rendered.contains(&format!("tg://user?id={}", i64::MIN)));
+
+    // Mid-surrogate offset and negative offset never panic or corrupt UTF-8.
+    let bad_offsets: Vec<tl::enums::MessageEntity> = vec![
+        tl::types::MessageEntityBold {
+            offset: -5,
+            length: 6,
+        }
+        .into(),
+    ];
+    let out = generate_markdown_message("🦀x", &bad_offsets);
+    assert!(out.contains("🦀"));
+}
