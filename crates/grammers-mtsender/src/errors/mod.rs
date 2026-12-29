@@ -267,7 +267,10 @@ impl From<ReadError> for InvocationError {
 
 impl From<mtp::DeserializeError> for InvocationError {
     fn from(error: mtp::DeserializeError) -> Self {
-        Self::Deserialize(error)
+        match error {
+            mtp::DeserializeError::Transport(error) => Self::from(error),
+            error => Self::Deserialize(error),
+        }
     }
 }
 

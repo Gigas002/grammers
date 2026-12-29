@@ -672,3 +672,6 @@ impl fmt::Debug for Request {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
