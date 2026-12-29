@@ -333,3 +333,35 @@ fn rejects_messages_with_client_identifiers_or_bad_padding() {
         Err(DeserializeError::BadPadding { got: 0 })
     );
 }
+
+// The server's times were used in arithmetic that could overflow, which panics in debug builds.
+#[test]
+fn extreme_server_times_do_not_overflow() {
+    let mut mtproto = Encrypted::build().time_offset(i32::MIN).finish(auth_key());
+    mtproto.salt_request_msg_id = Some(MsgId(9));
+    let salt = |valid_since, salt| tl::types::FutureSalt {
+        valid_since,
+        valid_until: i32::MAX,
+        salt,
+    };
+    let body = tl::enums::FutureSalts::Salts(tl::types::FutureSalts {
+        req_msg_id: 9,
+        now: i32::MAX,
+        salts: tl::RawVec(vec![salt(i32::MIN, 1), salt(i32::MAX, 2)]),
+    })
+    .to_bytes();
+    let message = manual_tl::Message {
+        msg_id: 1,
+        seq_no: 0,
+        body,
+    };
+    mtproto.process_message(message, 0).unwrap();
+    assert_eq!(mtproto.get_current_salt(), 1);
+
+    let mut buffer = DequeBuffer::with_capacity(0, 0);
+    mtproto.push(&mut buffer, REQUEST);
+    assert_eq!(mtproto.get_current_salt(), 2);
+
+    mtproto.correct_time_offset(1 << 63);
+    mtproto.get_new_msg_id();
+}

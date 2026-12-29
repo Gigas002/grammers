@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::mem;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -190,7 +191,7 @@ impl Encrypted {
             .as_secs() as i32;
 
         let correct = (msg_id >> 32) as i32;
-        self.time_offset = correct - now;
+        self.time_offset = correct.wrapping_sub(now);
     }
 
     /// Generates a new unique message ID based on the current
@@ -200,7 +201,7 @@ impl Encrypted {
             .duration_since(UNIX_EPOCH)
             .expect("system time is before epoch");
 
-        let seconds = (now.as_secs() as i32 + self.time_offset) as u64;
+        let seconds = (now.as_secs() as i32).wrapping_add(self.time_offset) as u64;
         let nanoseconds = now.subsec_nanos() as u64;
         let mut new_msg_id = ((seconds << 32) | (nanoseconds << 2)) as i64;
 
@@ -960,7 +961,7 @@ impl Encrypted {
 
         self.start_salt_time = Some((salts.now, Instant::now()));
         self.salts = salts.salts.0;
-        self.salts.sort_by_key(|salt| -salt.valid_since);
+        self.salts.sort_by_key(|salt| Reverse(salt.valid_since));
         info!("got {} future salts", self.salts.len());
 
         Ok(())
@@ -1302,8 +1303,8 @@ impl Mtp for Encrypted {
             && self.salts.len() > 1
         {
             let salt = &self.salts[self.salts.len() - 2];
-            let now = start_secs + start_instant.elapsed().as_secs() as i32;
-            if now >= salt.valid_since + SALT_USE_DELAY {
+            let now = start_secs.saturating_add(start_instant.elapsed().as_secs() as i32);
+            if now >= salt.valid_since.saturating_add(SALT_USE_DELAY) {
                 self.salts.pop();
             }
         }

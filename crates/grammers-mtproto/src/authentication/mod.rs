@@ -510,7 +510,8 @@ fn do_step3(
         }
     }
 
-    let time_offset = server_dh_inner.server_time - now;
+    // Wraps because the server's time can be anything; adding it to our time wraps back.
+    let time_offset = server_dh_inner.server_time.wrapping_sub(now);
 
     let b: Zeroizing<[u8; 256]> = Zeroizing::new(random_bytes[..256].try_into().unwrap());
     let g_b = dh::modpow_u32(server_dh_inner.g as u32, &b, &dh_prime_bytes)
