@@ -154,7 +154,8 @@ TDLib also does this without being asked, or behind an option:
 
 | Functions of TDLib | Status | Here, or what is missing |
 | ------------------ | ------ | ------------------------ |
-| `sendMessage`, `sendMessageAlbum` | Partly → 2 | `Client::send_message`, `Client::send_album`; without quotes, topics, sending as a channel, effects, protected content and replies to other chats or stories |
+| `sendMessage` | Partly → 7 | `Client::send_message` with `SendOptions` and `ReplyTo`; without suggesting posts to a channel, and quotes of rich messages |
+| `sendMessageAlbum` | Partly → 2 | `Client::send_album`; without most of the options that messages have |
 | `forwardMessages` | Partly → 2 | `Client::forward_messages`; without options, so copies without the sender or in a topic are impossible |
 | `deleteMessages` | Partly → 2 | `Client::delete_messages`; always for everyone |
 | `sendBotStartMessage` | Covered | `Client::start_bot` |

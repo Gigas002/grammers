@@ -19,6 +19,7 @@ mod message;
 mod reactions;
 mod reply_markup;
 mod reply_to;
+mod send_options;
 
 pub use button::{Button, Key};
 pub use input_message::InputMessage;
@@ -27,3 +28,4 @@ pub use message::Message;
 pub use reactions::InputReactions;
 pub use reply_markup::ReplyMarkup;
 pub use reply_to::ReplyTo;
+pub use send_options::SendOptions;

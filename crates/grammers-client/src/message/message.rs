@@ -15,7 +15,7 @@ use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use grammers_tl_types as tl;
 use jiff::Timestamp;
 
-use super::{InputMessage, InputReactions, ReplyTo};
+use super::{InputMessage, InputReactions};
 use crate::Client;
 use crate::media::{InputMedia, Media, Photo};
 #[cfg(any(feature = "markdown", feature = "html"))]
@@ -68,13 +68,13 @@ impl Message {
                 out: updates.out,
                 mentioned: false,
                 media_unread: false,
-                silent: input.silent,
+                silent: input.options.silent,
                 post: false, // TODO true if sent to broadcast channel
                 from_scheduled: false,
                 legacy: false,
                 edit_hide: false,
                 pinned: false,
-                noforwards: false, // TODO true if channel has noforwads?
+                noforwards: input.options.protected, // TODO true if channel has noforwads?
                 video_processing_pending: false,
                 paid_suggested_post_stars: false,
                 invert_media: input.invert_media,
@@ -86,7 +86,7 @@ impl Message {
                 saved_peer_id: None,
                 fwd_from: None,
                 via_bot_id: None,
-                reply_to: input.reply_to.as_ref().map(ReplyTo::to_header),
+                reply_to: input.options.reply_header(),
                 date: updates.date,
                 message: input.text,
                 media: updates.media,

@@ -9,17 +9,17 @@
 //! Tests of the methods in the files of this module, against a server in the same machine.
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use grammers_crypto::dh::modpow_u32;
 use grammers_mtsender::InvocationError;
-use grammers_session::types::{PeerId, PeerKind, PeerRef, UpdateState};
+use grammers_session::types::{PeerId, PeerInfo, PeerKind, PeerRef, UpdateState};
 use grammers_session::updates::State;
 use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
 
 use crate::client::{PasswordToken, SignInError};
 use crate::media::{InputMedia, InputVideo, Uploaded};
-use crate::message::{InputMessage, InputRichMessage, Message, ReplyTo};
+use crate::message::{InputMessage, InputRichMessage, Message, ReplyTo, SendOptions};
 use crate::peer::{Role, User};
 use crate::test_server::{self, DH_PRIME, HOME_DC, OTHER_DC, SELF_ID, message, messages_slice};
 use crate::update::Update;
@@ -846,6 +846,90 @@ async fn messages_and_albums_are_sent_as_replies() {
     let mut expected = vec![reply.to_raw(); 4];
     expected.push(ReplyTo::message(6).to_raw());
     assert_eq!(*sent.lock().unwrap(), expected);
+}
+
+/// Every option, with a value that isn't the one by default.
+fn all_options() -> SendOptions {
+    SendOptions::new()
+        .background(true)
+        .clear_draft(true)
+        .silent(true)
+        .protected(true)
+        .update_sticker_sets(true)
+        .allow_paid_broadcast(true)
+        .reply(7)
+        .topic(5)
+        .schedule_date(Some(UNIX_EPOCH + Duration::from_secs(1000)))
+        .repeat(Duration::from_secs(86400))
+        .send_as(chat())
+        .effect(8)
+        .paid_stars(9)
+}
+
+#[tokio::test]
+async fn messages_are_sent_with_every_option() {
+    let client = test_server::client(|_, request| {
+        // Both requests have the same options.
+        macro_rules! check {
+            ($request:ident) => {
+                assert!($request.background && $request.clear_draft && $request.silent);
+                assert!($request.noforwards && $request.update_stickersets_order);
+                assert!($request.allow_paid_floodskip);
+                assert_eq!($request.schedule_date, Some(1000));
+                assert_eq!($request.schedule_repeat_period, Some(86400));
+                assert_eq!($request.send_as, Some(chat().into()));
+                assert_eq!($request.effect, Some(8));
+                assert_eq!($request.allow_paid_stars, Some(9));
+                assert_eq!($request.reply_to, all_options().raw_reply_to(true));
+            };
+        }
+        if let Ok(request) = tl::functions::messages::SendMessage::from_boxed_bytes(request) {
+            check!(request);
+        } else {
+            let request = tl::functions::messages::SendMedia::from_boxed_bytes(request).unwrap();
+            check!(request);
+        }
+        Ok(tl::enums::Updates::TooLong.to_bytes())
+    })
+    .await;
+
+    let message = InputMessage::new().text("a").options(all_options());
+    client.send_message(chat(), message.clone()).await.unwrap();
+    client
+        .send_message(chat(), message.media(photo().media.unwrap()))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn bots_send_messages_to_topics_of_private_chats() {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::clone(&sent);
+    let client = test_server::client(move |_, request| {
+        let request = tl::functions::messages::SendMessage::from_boxed_bytes(request).unwrap();
+        let Some(tl::enums::InputReplyTo::Message(reply)) = request.reply_to else {
+            panic!("no topic");
+        };
+        let mut sent = received.lock().unwrap();
+        sent.push((reply.reply_to_msg_id, reply.top_msg_id));
+        Ok(tl::enums::Updates::TooLong.to_bytes())
+    })
+    .await;
+    let user = PeerId::user_unchecked(1).to_ambient_ref();
+    let message = InputMessage::new().text("a").topic(5);
+
+    client.send_message(user, message.clone()).await.unwrap();
+    let bot = PeerInfo::User {
+        id: SELF_ID,
+        auth: None,
+        bot: Some(true),
+        is_self: Some(true),
+    };
+    client.0.session.cache_peer(bot).await.unwrap();
+    client.send_message(user, message.clone()).await.unwrap();
+    client.send_message(chat(), message).await.unwrap();
+
+    assert_eq!(*sent.lock().unwrap(), [(5, None), (0, Some(5)), (5, None)]);
 }
 
 #[tokio::test]

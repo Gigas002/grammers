@@ -11,14 +11,14 @@
 use std::collections::HashMap;
 
 use grammers_mtsender::InvocationError;
-use grammers_session::types::{PeerAuth, PeerId, PeerKind, PeerRef};
+use grammers_session::types::{PeerAuth, PeerId, PeerInfo, PeerKind, PeerRef};
 use grammers_tl_types::{self as tl, enums::InputPeer};
 use jiff::Timestamp;
 use tracing::{Level, enabled, warn};
 
 use super::{Client, IterBuffer, NOT_MODIFIED_REASON};
 use crate::media::{InputMedia, Media};
-use crate::message::{InputMessage, InputReactions, Message, ReplyTo};
+use crate::message::{InputMessage, InputReactions, Message, ReplyTo, SendOptions};
 use crate::utils::{generate_random_id, generate_random_ids};
 
 async fn map_random_ids_to_messages(
@@ -585,6 +585,27 @@ impl Client {
             ))
     }
 
+    /// What a message replies to in that peer, which also says in which topic it is.
+    async fn raw_reply_to(
+        &self,
+        peer: PeerRef,
+        options: &SendOptions,
+    ) -> Result<Option<tl::enums::InputReplyTo>, InvocationError> {
+        // Asking the session is only needed in this case.
+        let in_private_topic = options.reply_to.is_none()
+            && options.topic.is_some()
+            && peer.id.kind() == PeerKind::User;
+        let topics_have_message = !in_private_topic
+            || !matches!(
+                self.0.session.peer(PeerId::self_user()).await?,
+                Some(PeerInfo::User {
+                    bot: Some(true),
+                    ..
+                })
+            );
+        Ok(options.raw_reply_to(topics_have_message))
+    }
+
     /// Sends a message to the desired peer.
     ///
     /// This method can also be used to send media such as photos, videos, documents, polls, etc.
@@ -618,53 +639,55 @@ impl Client {
         let message = message.into();
         let random_id = generate_random_id();
         let entities = parse_mention_entities(self, message.entities.clone()).await;
+        let options = &message.options;
+        let reply_to = self.raw_reply_to(peer, options).await?;
         let updates = if let Some(media) = message.media.clone() {
             self.invoke(&tl::functions::messages::SendMedia {
-                silent: message.silent,
-                background: message.background,
-                clear_draft: message.clear_draft,
+                silent: options.silent,
+                background: options.background,
+                clear_draft: options.clear_draft,
                 peer: peer.into(),
-                reply_to: message.reply_to.as_ref().map(ReplyTo::to_raw),
+                reply_to,
                 media,
                 message: message.text.clone(),
                 random_id,
                 reply_markup: message.reply_markup.clone(),
                 entities,
-                schedule_date: message.schedule_date,
-                schedule_repeat_period: None,
-                send_as: None,
-                noforwards: false,
-                update_stickersets_order: false,
+                schedule_date: options.schedule_date,
+                schedule_repeat_period: options.repeat_period,
+                send_as: options.send_as.map(Into::into),
+                noforwards: options.protected,
+                update_stickersets_order: options.update_sticker_sets,
                 invert_media: message.invert_media,
                 quick_reply_shortcut: None,
-                effect: None,
-                allow_paid_floodskip: false,
-                allow_paid_stars: None,
+                effect: options.effect,
+                allow_paid_floodskip: options.allow_paid_broadcast,
+                allow_paid_stars: options.paid_stars,
                 suggested_post: None,
             })
             .await
         } else {
             self.invoke(&tl::functions::messages::SendMessage {
                 no_webpage: !message.link_preview,
-                silent: message.silent,
-                background: message.background,
-                clear_draft: message.clear_draft,
+                silent: options.silent,
+                background: options.background,
+                clear_draft: options.clear_draft,
                 peer: peer.into(),
-                reply_to: message.reply_to.as_ref().map(ReplyTo::to_raw),
+                reply_to,
                 message: message.text.clone(),
                 random_id,
                 reply_markup: message.reply_markup.clone(),
                 entities,
-                schedule_date: message.schedule_date,
-                schedule_repeat_period: None,
-                send_as: None,
-                noforwards: false,
-                update_stickersets_order: false,
+                schedule_date: options.schedule_date,
+                schedule_repeat_period: options.repeat_period,
+                send_as: options.send_as.map(Into::into),
+                noforwards: options.protected,
+                update_stickersets_order: options.update_sticker_sets,
                 invert_media: message.invert_media,
                 quick_reply_shortcut: None,
-                effect: None,
-                allow_paid_floodskip: false,
-                allow_paid_stars: None,
+                effect: options.effect,
+                allow_paid_floodskip: options.allow_paid_broadcast,
+                allow_paid_stars: options.paid_stars,
                 suggested_post: None,
                 rich_message: message.rich_message.clone(),
             })
@@ -791,7 +814,7 @@ impl Client {
                 .fmt_entities(first_media.entities)
                 .silent(first_media.silent)
                 .media(first_media.media.unwrap());
-            message.reply_to = first_media.reply_to;
+            message.options.reply_to = first_media.reply_to;
             return self
                 .send_message(peer, message)
                 .await
@@ -891,8 +914,8 @@ impl Client {
             media: new_message.media,
             reply_markup: new_message.reply_markup,
             entities,
-            schedule_date: new_message.schedule_date,
-            schedule_repeat_period: None,
+            schedule_date: new_message.options.schedule_date,
+            schedule_repeat_period: new_message.options.repeat_period,
             quick_reply_shortcut_id: None,
             rich_message: new_message.rich_message,
         })

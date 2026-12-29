@@ -84,7 +84,7 @@ impl ReplyTo {
     }
 
     /// The formatting entities within the text of the quote. They have to be the same as in the
-    /// message, although only bold, italic, underline, strikethrough, spoiler and custom emoji
+    /// message, although only bold, italic, underline, strikethrough, spoiler, custom emoji and dates
     /// count.
     ///
     /// Has no effect on stories.

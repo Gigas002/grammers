@@ -6,30 +6,24 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use grammers_tl_types as tl;
 
 use super::input_rich_message::InputRichMessage;
 use super::reply_markup::ReplyMarkup;
 use super::reply_to::ReplyTo;
+use super::send_options::SendOptions;
 use crate::media::{Attribute, Media, Uploaded};
-
-// https://github.com/telegramdesktop/tdesktop/blob/e7fbcce9d9f0a8944eb2c34e74bd01b8776cb891/Telegram/SourceFiles/data/data_scheduled_messages.h#L52
-const SCHEDULE_ONCE_ONLINE: i32 = 0x7ffffffe;
 
 /// Construct and send rich text messages with various options.
 #[derive(Clone, Default)]
 pub struct InputMessage {
-    pub(crate) background: bool,
-    pub(crate) clear_draft: bool,
     pub(crate) entities: Vec<tl::enums::MessageEntity>,
     pub(crate) invert_media: bool,
     pub(crate) link_preview: bool,
+    pub(crate) options: SendOptions,
     pub(crate) reply_markup: Option<tl::enums::ReplyMarkup>,
-    pub(crate) reply_to: Option<ReplyTo>,
-    pub(crate) schedule_date: Option<i32>,
-    pub(crate) silent: bool,
     pub(crate) text: String,
     pub(crate) media: Option<tl::enums::InputMedia>,
     pub(crate) rich_message: Option<tl::enums::InputRichMessage>,
@@ -43,17 +37,25 @@ impl InputMessage {
         Self::default()
     }
 
+    /// How to send the message, instead of any of the options that were set before.
+    ///
+    /// See [`SendOptions`] for all of them. The most common ones are also methods here.
+    pub fn options(mut self, options: SendOptions) -> Self {
+        self.options = options;
+        self
+    }
+
     /// Whether to "send this message as a background message".
     ///
     /// This description is taken from <https://core.telegram.org/method/messages.sendMessage>.
     pub fn background(mut self, background: bool) -> Self {
-        self.background = background;
+        self.options.background = background;
         self
     }
 
     /// Whether the draft in this peer, if any, should be cleared.
     pub fn clear_draft(mut self, clear_draft: bool) -> Self {
-        self.clear_draft = clear_draft;
+        self.options.clear_draft = clear_draft;
         self
     }
 
@@ -156,7 +158,7 @@ impl InputMessage {
     ///
     /// See [`InputMessage::reply`] to reply to something else.
     pub fn reply_to(mut self, reply_to: Option<i32>) -> Self {
-        self.reply_to = reply_to.map(ReplyTo::message);
+        self.options.reply_to = reply_to.map(ReplyTo::message);
         self
     }
 
@@ -164,7 +166,13 @@ impl InputMessage {
     ///
     /// See [`ReplyTo`] for all that's possible. It replaces what [`InputMessage::reply_to`] sets.
     pub fn reply<R: Into<ReplyTo>>(mut self, reply_to: R) -> Self {
-        self.reply_to = Some(reply_to.into());
+        self.options.reply_to = Some(reply_to.into());
+        self
+    }
+
+    /// The topic to send the message to. See [`SendOptions::topic`].
+    pub fn topic(mut self, topic_id: i32) -> Self {
+        self.options = self.options.topic(topic_id);
         self
     }
 
@@ -175,11 +183,7 @@ impl InputMessage {
     ///
     /// Bot accounts cannot schedule messages.
     pub fn schedule_date(mut self, schedule_date: Option<SystemTime>) -> Self {
-        self.schedule_date = schedule_date.map(|t| {
-            t.duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs() as i32)
-                .unwrap_or(0)
-        });
+        self.options = self.options.schedule_date(schedule_date);
         self
     }
 
@@ -190,7 +194,7 @@ impl InputMessage {
     ///
     /// Bot accounts cannot schedule messages.
     pub fn schedule_once_online(mut self) -> Self {
-        self.schedule_date = Some(SCHEDULE_ONCE_ONLINE);
+        self.options = self.options.schedule_once_online();
         self
     }
 
@@ -199,7 +203,7 @@ impl InputMessage {
     /// Defaults to `false`, which means it will notify them. Set it to `true`
     /// to alter this behaviour.
     pub fn silent(mut self, silent: bool) -> Self {
-        self.silent = silent;
+        self.options.silent = silent;
         self
     }
 
