@@ -15,6 +15,8 @@ default = []
 aead = ["dep:argon2", "dep:chacha20poly1305"]
 # Opt-in AES-256-CTR offset decryption and SHA-256 block verification for Telegram CDN files.
 cdn = []
+# Opt-in keys and hashes for connections that imitate TLS, as MTProto proxies can require.
+fake-tls = []
 
 [dependencies]
 aes.workspace = true

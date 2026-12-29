@@ -19,6 +19,8 @@ mod auth_key;
 pub mod cdn;
 pub mod dh;
 mod factorize;
+#[cfg(feature = "fake-tls")]
+pub mod fake_tls;
 pub mod hex;
 mod obfuscated;
 pub mod rsa;

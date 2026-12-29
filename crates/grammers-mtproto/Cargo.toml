@@ -9,6 +9,11 @@ description = "Sans-IO implementation of the Telegram Mobile Transport Protocol 
 keywords = ["mtproto", "telegram", "tl"]
 categories = ["network-programming"]
 
+[features]
+default = []
+# Opt-in messages to imitate TLS, as MTProto proxies can require.
+fake-tls = ["grammers-crypto/fake-tls"]
+
 [dependencies]
 crc32fast.workspace = true
 flate2.workspace = true
