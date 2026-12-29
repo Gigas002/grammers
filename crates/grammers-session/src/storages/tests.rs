@@ -9,18 +9,19 @@
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
 #[cfg(any(feature = "sqlite-storage", feature = "turso-storage"))]
 use std::path::PathBuf;
+use std::sync::Arc;
 #[cfg(any(feature = "sqlite-storage", feature = "turso-storage"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::storages::MemorySession;
 #[cfg(feature = "sqlite-storage")]
 use crate::storages::SqliteSession;
 #[cfg(feature = "turso-storage")]
 use crate::storages::TursoSession;
+use crate::storages::{MemorySession, erase};
 use crate::types::{
     ChannelKind, ChannelState, DcOption, PeerAuth, PeerId, PeerInfo, UpdateState, UpdatesState,
 };
-use crate::{DEFAULT_DC, KNOWN_DC_OPTIONS, Session};
+use crate::{BoxFuture, DEFAULT_DC, KNOWN_DC_OPTIONS, Session};
 
 #[cfg(any(feature = "sqlite-storage", feature = "turso-storage"))]
 struct TempDbFile(PathBuf);
@@ -231,6 +232,64 @@ where
             ],
         }
     );
+}
+
+/// Only accepts peers in batches.
+struct BatchSession(MemorySession);
+
+impl Session for BatchSession {
+    type Error = <MemorySession as Session>::Error;
+
+    fn home_dc_id(&self) -> Result<i32, Self::Error> {
+        self.0.home_dc_id()
+    }
+
+    fn set_home_dc_id(&self, dc_id: i32) -> BoxFuture<'_, Result<(), Self::Error>> {
+        self.0.set_home_dc_id(dc_id)
+    }
+
+    fn dc_option(&self, dc_id: i32) -> Result<Option<DcOption>, Self::Error> {
+        self.0.dc_option(dc_id)
+    }
+
+    fn set_dc_option(&self, dc_option: &DcOption) -> BoxFuture<'_, Result<(), Self::Error>> {
+        self.0.set_dc_option(dc_option)
+    }
+
+    fn peer(&self, peer: PeerId) -> BoxFuture<'_, Result<Option<PeerInfo>, Self::Error>> {
+        self.0.peer(peer)
+    }
+
+    fn cache_peer(&self, _peer: PeerInfo) -> BoxFuture<'_, Result<(), Self::Error>> {
+        panic!("the batch was split")
+    }
+
+    fn cache_peers(&self, peers: Vec<PeerInfo>) -> BoxFuture<'_, Result<(), Self::Error>> {
+        self.0.cache_peers(peers)
+    }
+
+    fn updates_state(&self) -> BoxFuture<'_, Result<UpdatesState, Self::Error>> {
+        self.0.updates_state()
+    }
+
+    fn set_update_state(&self, update: UpdateState) -> BoxFuture<'_, Result<(), Self::Error>> {
+        self.0.set_update_state(update)
+    }
+}
+
+#[test]
+fn erased_session_caches_peers_in_batches() {
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let session = erase(Arc::new(BatchSession(MemorySession::default())));
+            let peers = [1, 2].map(|id| PeerInfo::Chat { id });
+            session.cache_peers(peers.to_vec()).await.unwrap();
+            for peer in peers {
+                assert_eq!(session.peer(peer.id()).await.unwrap(), Some(peer));
+            }
+        });
 }
 
 #[test]
