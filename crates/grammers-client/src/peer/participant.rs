@@ -63,11 +63,12 @@ pub enum Role {
     Left(Left),
 }
 
-/// User and their role within the group or channel.
+/// Member of a group or channel, and their role in it.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct Participant {
-    pub user: User,
+    /// Who it is. Usually a user, but channels can be banned from groups as well.
+    pub peer: Peer,
     pub role: Role,
 }
 
@@ -146,8 +147,15 @@ impl Banned {
 }
 
 impl Participant {
-    /// Returns `None` if the participant is not a user, such as a banned channel, or if there's no
-    /// information about them.
+    /// The user, unless the participant is a channel or group.
+    pub fn user(&self) -> Option<&User> {
+        match &self.peer {
+            Peer::User(user) => Some(user),
+            _ => None,
+        }
+    }
+
+    /// Returns `None` if there's no information about the participant.
     pub(crate) fn from_raw_channel(
         peers: &mut PeerMap,
         participant: tl::enums::ChannelParticipant,
@@ -239,16 +247,10 @@ impl Participant {
     }
 
     fn new(peers: &mut PeerMap, peer_id: PeerId, role: Role) -> Option<Self> {
-        match peers.take(peer_id) {
-            Some(Peer::User(user)) => Some(Self { user, role }),
-            _ => {
-                warn!(
-                    ?peer_id,
-                    ?role,
-                    "skipping participant that is not a known user"
-                );
-                None
-            }
-        }
+        let Some(peer) = peers.take(peer_id) else {
+            warn!(?peer_id, ?role, "skipping participant without information");
+            return None;
+        };
+        Some(Self { peer, role })
     }
 }

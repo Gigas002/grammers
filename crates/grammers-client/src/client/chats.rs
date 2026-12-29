@@ -119,7 +119,7 @@ impl ParticipantIter {
                     ));
                 };
 
-                // Don't actually care for the chats, just the users.
+                // Only users can be in small groups.
                 let mut peers = client.build_peer_map(full.users, Vec::new()).await;
 
                 let participants = match chat.participants {
@@ -142,7 +142,7 @@ impl ParticipantIter {
                 use tl::enums::channels::ChannelParticipants::*;
 
                 iter.request.limit = iter.determine_limit(MAX_PARTICIPANT_LIMIT);
-                let (count, participants, _, users) =
+                let (count, participants, chats, users) =
                     match iter.client.invoke(&iter.request).await? {
                         Participants(p) => (p.count, p.participants, p.chats, p.users),
                         NotModified => {
@@ -159,8 +159,7 @@ impl ParticipantIter {
                     || usize::max(participants.len(), users.len()) < iter.request.limit as usize;
                 iter.request.offset += participants.len() as i32;
 
-                // Don't actually care for the chats, just the users.
-                let mut peers = iter.client.build_peer_map(users, Vec::new()).await;
+                let mut peers = iter.client.build_peer_map(users, chats).await;
 
                 iter.buffer.extend(
                     participants
@@ -423,7 +422,7 @@ impl Client {
     /// while let Some(participant) = participants.next().await? {
     ///     println!(
     ///         "{} has role {:?}",
-    ///         participant.user.first_name().unwrap_or(&participant.user.id().to_string()),
+    ///         participant.peer.name().unwrap_or(&participant.peer.id().to_string()),
     ///         participant.role
     ///     );
     /// }

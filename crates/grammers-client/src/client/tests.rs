@@ -13,14 +13,14 @@ use std::time::Duration;
 
 use grammers_crypto::dh::modpow_u32;
 use grammers_mtsender::InvocationError;
-use grammers_session::types::{PeerId, PeerRef, UpdateState};
+use grammers_session::types::{PeerId, PeerKind, PeerRef, UpdateState};
 use grammers_session::updates::State;
 use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
 
 use crate::client::{PasswordToken, SignInError};
 use crate::media::{InputMedia, InputVideo, Uploaded};
 use crate::message::{InputMessage, InputRichMessage, Message};
-use crate::peer::User;
+use crate::peer::{Role, User};
 use crate::test_server::{self, HOME_DC, OTHER_DC, SELF_ID, message, messages_slice};
 use crate::update::Update;
 
@@ -235,14 +235,14 @@ async fn participants_of_a_forbidden_chat_can_be_counted_again() {
     assert_eq!(participants.total().await.unwrap(), 1);
     assert_eq!(participants.total().await.unwrap(), 1);
     let participant = participants.next().await.unwrap().unwrap();
-    assert_eq!(participant.user.id(), PeerId::user_unchecked(SELF_ID));
+    assert_eq!(participant.peer.id(), PeerId::user_unchecked(SELF_ID));
     assert!(participants.next().await.unwrap().is_none());
 }
 
 #[tokio::test]
-async fn participants_that_are_not_users_are_skipped() {
-    // The first 250 are channels, which is more than a page, and there's nothing known about the
-    // next.
+async fn participants_can_be_channels() {
+    // The first 250 are channels, but there's nothing known about more than a page of them, nor
+    // about the first user.
     const COUNT: i64 = 260;
     let client = test_server::client(|_, request| {
         let request = tl::functions::channels::GetParticipants::from_boxed_bytes(request).unwrap();
@@ -274,7 +274,22 @@ async fn participants_that_are_not_users_are_skipped() {
                         .into()
                     })
                     .collect(),
-                chats: vec![],
+                chats: ids
+                    .clone()
+                    .filter(|id| (220..=250).contains(id))
+                    .map(|id| {
+                        tl::types::ChannelForbidden {
+                            broadcast: true,
+                            megagroup: false,
+                            monoforum: false,
+                            id,
+                            access_hash: 1,
+                            title: "channel".into(),
+                            until_date: None,
+                        }
+                        .into()
+                    })
+                    .collect(),
                 users: ids.filter(|&id| id > 251).map(user).collect(),
             }
             .into();
@@ -286,14 +301,16 @@ async fn participants_that_are_not_users_are_skipped() {
         client.iter_participants(PeerId::channel_unchecked(CHAT).to_ambient_ref());
     let mut ids = Vec::new();
     while let Some(participant) = participants.next().await.unwrap() {
-        ids.push(participant.user.id());
+        assert!(matches!(participant.role, Role::Banned(_)));
+        assert_eq!(
+            participant.user().is_some(),
+            participant.peer.id().kind() == PeerKind::User
+        );
+        ids.push(participant.peer.id());
     }
-    assert_eq!(
-        ids,
-        (252..=COUNT)
-            .map(PeerId::user_unchecked)
-            .collect::<Vec<_>>()
-    );
+    let channels = (220..=250).map(PeerId::channel_unchecked);
+    let users = (252..=COUNT).map(PeerId::user_unchecked);
+    assert_eq!(ids, channels.chain(users).collect::<Vec<_>>());
 }
 
 fn dialog(peer: PeerId, pts: Option<i32>) -> tl::enums::Dialog {
