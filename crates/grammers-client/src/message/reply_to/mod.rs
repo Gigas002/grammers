@@ -117,6 +117,36 @@ impl ReplyTo {
         self.with_message(|message| message.poll_option = Some(option.into()))
     }
 
+    /// Returns `None` if it's only a topic, or another kind of reply.
+    #[cfg(feature = "drafts")]
+    pub(crate) fn from_raw(raw: &tl::enums::InputReplyTo) -> Option<Self> {
+        let to_ref = |peer: &tl::enums::InputPeer| match peer {
+            tl::enums::InputPeer::Empty => None,
+            peer => Some(PeerRef::from(peer)),
+        };
+        match raw {
+            tl::enums::InputReplyTo::Message(message) if message.reply_to_msg_id != 0 => {
+                let peer = match &message.reply_to_peer_id {
+                    Some(peer) => Some(to_ref(peer)?),
+                    None => None,
+                };
+                Some(Self(Target::Message(MessageTarget {
+                    id: message.reply_to_msg_id,
+                    peer,
+                    quote: message.quote_text.clone(),
+                    quote_entities: message.quote_entities.clone(),
+                    quote_offset: message.quote_offset,
+                    task: message.todo_item_id,
+                    poll_option: message.poll_option.clone(),
+                })))
+            }
+            tl::enums::InputReplyTo::Story(story) => {
+                Some(Self::story(to_ref(&story.peer)?, story.story_id))
+            }
+            _ => None,
+        }
+    }
+
     /// The reply as it's sent in a request.
     pub(crate) fn to_raw(&self) -> tl::enums::InputReplyTo {
         match self.0.clone() {

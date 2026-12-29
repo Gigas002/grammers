@@ -192,6 +192,22 @@ impl SendOptions {
         Some(reply_to)
     }
 
+    /// What a draft replies to. Unlike in messages, the topic is always said, and there's nothing else
+    /// if it only is in a topic. Drafts can't reply to stories.
+    #[cfg(feature = "drafts")]
+    pub(crate) fn raw_draft_reply_to(&self) -> Option<tl::enums::InputReplyTo> {
+        let topic = self.raw_topic();
+        let reply_to = match self.reply_to.as_ref().map(ReplyTo::to_raw) {
+            Some(tl::enums::InputReplyTo::Message(message)) => message.into(),
+            _ => topic.map(|_| ReplyTo::message(0).to_raw())?,
+        };
+        let tl::enums::InputReplyTo::Message(mut message) = reply_to else {
+            return None;
+        };
+        message.top_msg_id = topic;
+        Some(message.into())
+    }
+
     /// The reply and topic as they're received in the message that was sent.
     pub(crate) fn reply_header(&self) -> Option<tl::enums::MessageReplyHeader> {
         let topic = self.raw_topic();

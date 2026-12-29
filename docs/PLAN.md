@@ -183,7 +183,7 @@ stay there.
 - [x] 2a.2 Blocked people (→ 8.4), in feature `contacts`; test: lists of several pages.
 - [x] 2a.3 Archive, pinned and unread chats, also in folders (→ 6.5, 7.6), in feature `folders`;
   test: requests, and that folders keep the rest of their chats.
-- [ ] 2a.4 Drafts (→ 6.2), in feature `drafts`; test: a draft that is saved and read again is the
+- [x] 2a.4 Drafts (→ 6.2), in feature `drafts`; test: a draft that is saved and read again is the
   same message.
 - [ ] 2a.5 Messages of a topic or a thread (→ 6.7), in feature `topics`; test: pages in both
   orders.

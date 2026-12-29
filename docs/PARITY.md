@@ -27,7 +27,7 @@ with Telegram's servers.
 | Account and profile | 14 | | 39 | | 53 |
 | Contacts and users | 17 | | 15 | | 32 |
 | Lists of chats, folders and search | 15 | | 30 | | 45 |
-| Sending and editing messages | 19 | 1 | 12 | | 32 |
+| Sending and editing messages | 21 | 1 | 10 | | 32 |
 | Reading messages | 22 | 2 | 42 | | 66 |
 | Text | 4 | | 1 | 10 | 15 |
 | Reactions, polls and checklists | 10 | | 15 | | 25 |
@@ -47,7 +47,7 @@ with Telegram's servers.
 | Network and proxies | 7 | | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **263** | **11** | **833** | **40** | **1147** |
+| **All** | **265** | **11** | **831** | **40** | **1147** |
 
 ## What has no function
 
@@ -167,7 +167,8 @@ TDLib also does this without being asked, or behind an option:
 | `editInlineMessageText`, `editInlineMessageLiveLocation`, `editInlineMessageMedia`, `editInlineMessageCaption`, `editInlineMessageReplyMarkup` | Covered | `InlineSend::edit_message` |
 | `getChatScheduledMessages`, `editMessageSchedulingState` | Covered | `Client::scheduled_messages`, `Client::send_scheduled_now`, `Client::edit_message` |
 | `resendMessages`, `addLocalMessage`, `deleteChatReplyMarkup`, `setChatClientData` | Missing → 4 | Messages that wait to be sent and data of the application, kept after a restart |
-| `deleteChatMessagesByDate`, `setMessageFactCheck`, `getChatAvailableMessageSenders`, `setChatMessageSender`, `getMessageEffect`, `setChatDraftMessage`, `clearAllDraftMessages` | Missing → 6 | |
+| `setChatDraftMessage`, `clearAllDraftMessages` | Covered | `Client::save_draft`, `Client::delete_draft`, `Client::clear_all_drafts`, `Client::drafts` |
+| `deleteChatMessagesByDate`, `setMessageFactCheck`, `getChatAvailableMessageSenders`, `setChatMessageSender`, `getMessageEffect` | Missing → 6 | |
 | `deleteChatMessagesBySender` | Missing → 7 | |
 | `toggleChatDefaultDisableNotification` | Covered | `NotifySettings` has it as `silent` |
 

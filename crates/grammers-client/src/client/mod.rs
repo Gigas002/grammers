@@ -25,6 +25,8 @@ mod client;
 #[cfg(feature = "contacts")]
 mod contacts;
 mod dialogs;
+#[cfg(feature = "drafts")]
+mod drafts;
 mod files;
 #[cfg(feature = "folders")]
 mod folders;
@@ -93,6 +95,8 @@ pub use contacts::{
     NewContact,
 };
 pub use dialogs::DialogIter;
+#[cfg(feature = "drafts")]
+pub use drafts::ChatDraft;
 pub use files::DownloadIter;
 #[cfg(feature = "transfers")]
 pub use files::{FileReferenceRefresher, TransferCancel, TransferProgress, UploadOptions};
