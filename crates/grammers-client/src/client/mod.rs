@@ -97,7 +97,9 @@ pub use files::DownloadIter;
 #[cfg(feature = "transfers")]
 pub use files::{FileReferenceRefresher, TransferCancel, TransferProgress, UploadOptions};
 #[cfg(feature = "folders")]
-pub use folders::{ChatlistInviteInfo, DialogFolder, ExportedChatlistInfo, SavedDialogSummary};
+pub use folders::{
+    ChatList, ChatlistInviteInfo, DialogFolder, ExportedChatlistInfo, SavedDialogSummary,
+};
 #[cfg(feature = "inline-bots")]
 pub use inline_bots::{InlineResultKind, InlineSendOptions, classify_inline_result};
 pub use iter_buffer::IterBuffer;

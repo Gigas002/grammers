@@ -7,7 +7,8 @@
 // except according to those terms.
 
 //! Opt-in chat folders (`DialogFilter`), shareable folder links (`chatlists.*`),
-//! and Saved Messages topic dialogs (`messages.getSavedDialogs`).
+//! archived, pinned and unread chats, and Saved Messages topic dialogs
+//! (`messages.getSavedDialogs`).
 
 #![cfg(feature = "folders")]
 
@@ -16,6 +17,10 @@ use grammers_session::types::{PeerId, PeerRef};
 use grammers_tl_types as tl;
 
 use super::Client;
+
+mod chat_list;
+
+pub use chat_list::ChatList;
 
 /// A Telegram chat folder (`DialogFilter`).
 #[derive(Clone, Debug, Default, PartialEq)]

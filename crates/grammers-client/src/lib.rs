@@ -104,7 +104,7 @@
 //! - `stickers`: Enables sticker sets, recent stickers, saved GIFs, and sticker sending.
 //! - `inline-bots`: Enables full inline result classification and extended send options.
 //! - `account-settings`: Enables privacy rules, notification settings, reports, active sessions, web authorizations, and 2FA cloud password settings.
-//! - `folders`: Enables chat folders, shareable folder links (`chatlists.*`), and Saved Messages sub-dialogs.
+//! - `folders`: Enables chat folders, shareable folder links (`chatlists.*`), archived, pinned and unread chats, and Saved Messages sub-dialogs.
 //! - `topics`: Enables forum topics CRUD and pagination.
 //! - `contacts`: Enables contacts listing, add/delete, phone-book import, and blocking people.
 //! - `scheduling`: Enables scheduled message listing, immediate send, and deletion.

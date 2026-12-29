@@ -26,7 +26,7 @@ with Telegram's servers.
 | Password and email | 8 | 2 | 11 | | 21 |
 | Account and profile | 14 | | 39 | | 53 |
 | Contacts and users | 17 | | 15 | | 32 |
-| Lists of chats, folders and search | 11 | | 34 | | 45 |
+| Lists of chats, folders and search | 15 | | 30 | | 45 |
 | Sending and editing messages | 19 | 1 | 12 | | 32 |
 | Reading messages | 22 | 2 | 42 | | 66 |
 | Text | 4 | | 1 | 10 | 15 |
@@ -47,7 +47,7 @@ with Telegram's servers.
 | Network and proxies | 7 | | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **259** | **11** | **837** | **40** | **1147** |
+| **All** | **263** | **11** | **833** | **40** | **1147** |
 
 ## What has no function
 
@@ -144,8 +144,10 @@ TDLib also does this without being asked, or behind an option:
 | `searchPublicChat` | Covered | `Client::resolve_username` |
 | `searchPublicChats`, `searchChatsOnServer` | Missing → 6 | By part of the name |
 | `searchChats`, `searchRecentlyFoundChats`, `addRecentlyFoundChat`, `removeRecentlyFoundChat`, `clearRecentlyFoundChats`, `getRecentlyOpenedChats` | Missing → 4 | Without asking Telegram |
-| `getTopChats`, `removeTopChat`, `toggleChatIsPinned`, `setPinnedChats`, `readChatList`, `toggleChatIsMarkedAsUnread` | Missing → 6 | |
-| `getChatListsToAddChat`, `addChatToList` | Missing → 7 | The archive |
+| `toggleChatIsPinned`, `setPinnedChats`, `toggleChatIsMarkedAsUnread` | Covered | `Client::add_to_chat_list`, `Client::set_pinned`, `Client::set_pinned_chats`, `Client::set_marked_as_unread` |
+| `getTopChats`, `removeTopChat`, `readChatList` | Missing → 6 | |
+| `addChatToList` | Covered | `Client::add_to_chat_list`, `Client::set_pinned`, `Client::set_pinned_chats`, `Client::set_marked_as_unread` |
+| `getChatListsToAddChat` | Missing → 7 | The archive |
 | `getChatFolder`, `createChatFolder`, `editChatFolder`, `deleteChatFolder`, `reorderChatFolders` | Covered | `Client::dialog_folders`, `Client::update_dialog_folder`, `Client::delete_dialog_folder`, `Client::reorder_dialog_folders` |
 | `createChatFolderInviteLink`, `checkChatFolderInviteLink`, `addChatFolderByInviteLink` | Covered | `Client::export_chatlist_invite`, `Client::check_chatlist_invite`, `Client::join_chatlist_invite` |
 | `getChatFolderChatsToLeave`, `getChatFolderChatCount`, `toggleChatFolderTags`, `getRecommendedChatFolders`, `getChatFolderDefaultIconName`, `getChatsForChatFolderInviteLink`, `getChatFolderInviteLinks`, `editChatFolderInviteLink`, `deleteChatFolderInviteLink`, `getChatFolderNewChats`, `processChatFolderNewChats` | Missing → 7 | |
