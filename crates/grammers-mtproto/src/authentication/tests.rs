@@ -211,3 +211,17 @@ fn step3_rejects_an_answer_shorter_than_its_hash() {
         );
     }
 }
+
+// The key gives full access to the account, but it was printed with everything else.
+#[test]
+fn finished_debug_does_not_show_the_key() {
+    let finished = Finished {
+        auth_key: [0xAB; 256],
+        time_offset: 1,
+        first_salt: 2,
+    };
+    assert_eq!(
+        format!("{finished:?}"),
+        r#"Finished { auth_key: "[REDACTED]", time_offset: 1, first_salt: 2 }"#
+    );
+}
