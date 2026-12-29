@@ -190,3 +190,24 @@ fn step2_rejects_pq_without_two_factors() {
         );
     }
 }
+
+// Only the padding was checked, so an answer of 0 or 16 bytes panicked when its hash was read.
+#[test]
+fn step3_rejects_an_answer_shorter_than_its_hash() {
+    for len in [0, 16] {
+        let data = Step2 {
+            nonce: [1; 16],
+            server_nonce: [2; 16],
+            new_nonce: Zeroizing::new([3; 32]),
+        };
+        let response = tl::enums::ServerDhParams::Ok(tl::types::ServerDhParamsOk {
+            nonce: [1; 16],
+            server_nonce: [2; 16],
+            encrypted_answer: vec![0; len],
+        });
+        assert_eq!(
+            do_step3(data, response, &[4; 256 + 16], 1_700_000_000).map(|_| ()),
+            Err(Error::EncryptedResponseNotPadded { len })
+        );
+    }
+}

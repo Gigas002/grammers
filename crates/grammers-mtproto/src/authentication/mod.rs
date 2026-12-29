@@ -111,9 +111,9 @@ pub enum Error {
         expected: [u8; 16],
     },
 
-    /// The server's `encrypted_data` is not correctly padded.
+    /// The server's `encrypted_data` is not correctly padded, or too short to be an answer.
     EncryptedResponseNotPadded {
-        /// The non-padded length of the response.
+        /// The invalid length of the response.
         len: usize,
     },
 
@@ -447,7 +447,10 @@ fn do_step3(
     check_nonce(&server_dh_params.nonce, &nonce)?;
     check_server_nonce(&server_dh_params.server_nonce, &server_nonce)?;
 
-    if server_dh_params.encrypted_answer.len() % 16 != 0 {
+    // It must also have room for the hash that comes before the answer.
+    if server_dh_params.encrypted_answer.len() < 20
+        || server_dh_params.encrypted_answer.len() % 16 != 0
+    {
         return Err(Error::EncryptedResponseNotPadded {
             len: server_dh_params.encrypted_answer.len(),
         });
