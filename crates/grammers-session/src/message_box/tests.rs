@@ -692,3 +692,136 @@ fn test_common_and_channel_difference_do_not_duplicate_message() {
 
     assert_eq!(updates.len(), 1);
 }
+
+#[test]
+fn test_out_of_order_updates_resolve_in_pts_order_without_duplicates() {
+    reset_time();
+    let mut mb = MessageBoxes::load(UpdatesState {
+        pts: 10,
+        qts: 0,
+        date: 100,
+        seq: 5,
+        channels: vec![],
+    });
+    // Drain initial catch-up diff marker.
+    mb.apply_difference(tl::enums::updates::Difference::Empty(
+        tl::types::updates::DifferenceEmpty { date: 100, seq: 5 },
+    ));
+
+    // Update pts=12 arrives before pts=11 (out-of-order / possible gap).
+    let (res_12, _, _) = mb.process_updates(updates(NO_DATE, NO_SEQ, 12)).unwrap();
+    assert!(
+        res_12.is_empty(),
+        "pts=12 should be buffered until pts=11 arrives"
+    );
+
+    // Duplicate pts=10 must be ignored cleanly.
+    let (res_dup, _, _) = mb.process_updates(updates(NO_DATE, NO_SEQ, 10)).unwrap();
+    assert!(res_dup.is_empty());
+
+    // Now missing pts=11 arrives; both pts=11 and buffered pts=12 are delivered in order.
+    let (res_11, _, _) = mb.process_updates(updates(NO_DATE, NO_SEQ, 11)).unwrap();
+    assert_eq!(res_11.len(), 2);
+    assert_eq!(
+        res_11[0].1.message_box,
+        Some(MessageBox::Common { pts: 11 })
+    );
+    assert_eq!(
+        res_11[1].1.message_box,
+        Some(MessageBox::Common { pts: 12 })
+    );
+    assert_eq!(mb.session_state().pts, 12);
+}
+
+#[test]
+fn test_cold_restart_and_multi_hour_offline_gap_recovery_across_channels() {
+    reset_time();
+    let initial = UpdatesState {
+        pts: 100,
+        qts: 5,
+        date: 1_700_000_000,
+        seq: 50,
+        channels: vec![
+            ChannelState { id: 700, pts: 40 },
+            ChannelState { id: 701, pts: 80 },
+        ],
+    };
+
+    // Cold restart loads persisted state and immediately schedules catch-up diffs.
+    let mut mb = MessageBoxes::load(initial);
+    // Simulate multi-hour offline gap (4 hours elapsed).
+    advance_time_by(Duration::from_secs(4 * 3600));
+
+    // Common difference returns TooLong -> resets common pts cleanly.
+    let (common_updates, _, _) = mb.apply_difference(tl::enums::updates::Difference::TooLong(
+        tl::types::updates::DifferenceTooLong { pts: 500 },
+    ));
+    assert!(common_updates.is_empty());
+    assert_eq!(mb.session_state().pts, 500);
+
+    // Channel 700 recovers via ChannelDifference::TooLong.
+    assert!(mb.getting_diff_for.contains(&super::Key::Channel(700)));
+    assert!(mb.getting_diff_for.contains(&super::Key::Channel(701)));
+    let _ = mb.apply_channel_difference(tl::enums::updates::ChannelDifference::TooLong(
+        tl::types::updates::ChannelDifferenceTooLong {
+            r#final: true,
+            timeout: None,
+            dialog: tl::enums::Dialog::Dialog(tl::types::Dialog {
+                pinned: false,
+                unread_mark: false,
+                view_forum_as_messages: false,
+                spam: false,
+                peer: tl::enums::Peer::Channel(tl::types::PeerChannel { channel_id: 700 }),
+                top_message: 900,
+                read_inbox_max_id: 890,
+                read_outbox_max_id: 890,
+                unread_count: 10,
+                unread_mentions_count: 0,
+                unread_reactions_count: 0,
+                unread_poll_votes_count: 0,
+                notify_settings: tl::enums::PeerNotifySettings::Settings(
+                    tl::types::PeerNotifySettings {
+                        show_previews: None,
+                        silent: None,
+                        mute_until: None,
+                        ios_sound: None,
+                        android_sound: None,
+                        other_sound: None,
+                        stories_muted: None,
+                        stories_hide_sender: None,
+                        stories_ios_sound: None,
+                        stories_android_sound: None,
+                        stories_other_sound: None,
+                    },
+                ),
+                pts: Some(250),
+                draft: None,
+                folder_id: None,
+                ttl_period: None,
+            }),
+            messages: vec![],
+            chats: vec![],
+            users: vec![],
+            topics: None,
+        },
+    ));
+
+    // Persisted session state reflects updated pts and survives a second cold restart.
+    let saved = mb.session_state();
+    assert_eq!(saved.pts, 500);
+    assert!(
+        saved.channels.iter().any(|c| c.id == 700 && c.pts == 250),
+        "channel 700 pts should advance to 250: {:?}",
+        saved.channels
+    );
+
+    let reloaded = MessageBoxes::load(saved.clone());
+    assert_eq!(reloaded.session_state().pts, 500);
+    assert!(
+        reloaded
+            .session_state()
+            .channels
+            .iter()
+            .any(|c| c.id == 700 && c.pts == 250)
+    );
+}
