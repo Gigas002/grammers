@@ -20,6 +20,9 @@ Asked:
   exists for TDLib's own design is listed as not applicable, with the reason.
 - One crate for each large part: `grammers-secret`, `grammers-store` and `grammers-e2e`.
 - The work is in `feat/tdlib-parity`, and stops at this plan until it's reviewed.
+- TDLib has no audio and video of calls, and they aren't in this plan. They are meant to be written
+  in Rust later, instead of depending on C++ code such as `ntgcalls`.
+- What `tgrs` already uses comes before the rest (milestone 2a), in `feat/client-gaps`.
 
 Chosen (each goes to [DECISIONS.md](DECISIONS.md) with the step that needs it):
 
@@ -34,7 +37,6 @@ Chosen (each goes to [DECISIONS.md](DECISIONS.md) with the step that needs it):
 - An encrypted store seals the messages with `grammers_crypto::aead`, as sessions do, instead of
   using SQLCipher as TDLib does. That avoids a C library, but the text can't be in SQLite's index,
   so 4.1 measures how to search it.
-- Audio and video of calls are out of scope, as in TDLib: applications use WebRTC for them.
 - Methods that only official apps can use come last (16.7), since they can't be tried here.
 
 ## Interface
@@ -169,6 +171,37 @@ documentation of its feature.
   same process that checks the first message and answers.
 - [x] 2.11 Find where a quote is in a text; test: the same results as the algorithm of TDLib, which has no
   tests for it.
+
+### 2a. What tgrs uses
+
+The functions of TDLib that `tgrs` uses and had to do with raw requests. They are steps of later
+milestones that are done before: the number after the arrow says which one, and its other functions
+stay there.
+
+- [ ] 2a.1 Name, biography and username (→ 8.1), and the full information of users, groups and
+  channels (→ 7.1), in feature `profile`; test: requests, and an answer of each kind.
+- [ ] 2a.2 Blocked people (→ 8.4), in feature `contacts`; test: lists of several pages.
+- [ ] 2a.3 Archive, pinned and unread chats, also in folders (→ 6.5, 7.6), in feature `folders`;
+  test: requests, and that folders keep the rest of their chats.
+- [ ] 2a.4 Drafts (→ 6.2), in feature `drafts`; test: a draft that is saved and read again is the
+  same message.
+- [ ] 2a.5 Messages of a topic or a thread (→ 6.7), in feature `topics`; test: pages in both
+  orders.
+- [ ] 2a.6 Links to messages (→ 6.4), in feature `message-links`; test: every kind of link that
+  TDLib makes.
+- [ ] 2a.7 Reactions that can be added to a message (→ 6.6), in feature `reactions`; test: each
+  rule of TDLib.
+- [ ] 2a.8 Deleting a history, and views and reading up to a message (→ 6.1); test: requests for
+  each kind of chat.
+- [ ] 2a.9 Signing up (→ 8.3), in feature `auth-extended`; test: from the code to the account.
+- [ ] 2a.10 Being online, sensitive content, and when contacts join (→ 8.6), in feature
+  `account-settings`; test: requests.
+- [ ] 2a.11 Sponsored messages (→ 14.7), in feature `sponsored`; test: requests, and each answer to
+  a report.
+- [ ] 2a.12 Downloaded files that are kept, with their size and limits (→ 9.3), in feature
+  `file-cache`; test: limits of size, age and number, and files that aren't its own stay.
+
+Searching the known chats by name (4.10) is the only one left, as it needs the store.
 
 ### 3. Secret chats
 
