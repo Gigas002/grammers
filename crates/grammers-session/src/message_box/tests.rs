@@ -897,3 +897,40 @@ fn test_account_difference_returns_updates_of_both_boxes() {
         assert_eq!(message_boxes.get_difference(), None);
     }
 }
+
+#[test]
+fn test_channel_too_long_keeps_known_pts() {
+    reset_time();
+    let mut message_boxes = MessageBoxes::new();
+    message_boxes.try_set_channel_state(12, 34);
+
+    for channel_id in [12, 13] {
+        let result = message_boxes.process_updates(UpdatesLike::Updates(
+            tl::types::UpdateShort {
+                update: tl::types::UpdateChannelTooLong {
+                    channel_id,
+                    pts: Some(500),
+                    last_message: None,
+                    last_msg_date: None,
+                    last_msg_id: None,
+                }
+                .into(),
+                date: 0,
+            }
+            .into(),
+        ));
+        assert_eq!(result, Ok((vec![], vec![], vec![])));
+    }
+
+    assert_eq!(
+        message_boxes.session_state().channels,
+        [
+            ChannelState { id: 12, pts: 34 },
+            ChannelState { id: 13, pts: 500 },
+        ]
+    );
+    assert_eq!(
+        message_boxes.get_channel_difference(),
+        Some(get_channel_difference(12, 34))
+    );
+}

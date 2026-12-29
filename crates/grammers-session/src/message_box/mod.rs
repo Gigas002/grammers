@@ -471,12 +471,9 @@ impl MessageBoxes {
                 // Can skip this one early since no processing can be done for the entry.
                 let key = Key::Channel(u.channel_id);
                 if let Some(pts) = u.pts {
-                    self.set_entry(LiveEntry {
-                        key,
-                        pts,
-                        deadline,
-                        possible_gap: None,
-                    });
+                    // This is the newest state. If there is an older one, it has to be kept, as
+                    // it's where the difference must start from.
+                    self.try_set_channel_state(u.channel_id, pts);
                 }
                 self.try_begin_get_diff(key);
                 continue;
