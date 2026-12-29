@@ -104,3 +104,36 @@ fn unpack_bad_status() {
         Err(Error::BadStatus { status: 404 })
     );
 }
+
+// Any short packet whose first 4 bytes were negative as an `i32` was taken for a status.
+// Encrypted packets begin with the `auth_key_id`, so about half of all the authorization
+// keys could not be used at all.
+#[test]
+fn unpack_does_not_take_a_negative_first_word_for_a_status() {
+    let mut transport = Abridged::new();
+    let mut packet = vec![10u8];
+    packet.extend_from_slice(&(-404i32).to_le_bytes());
+    packet.extend_from_slice(&[7; 36]);
+    assert_eq!(
+        transport.unpack(&mut packet),
+        Ok(UnpackedOffset {
+            data_range: 1..41,
+            next_offset: 41,
+        })
+    );
+
+    let mut status = vec![1u8];
+    status.extend_from_slice(&(-404i32).to_le_bytes());
+    assert_eq!(
+        transport.unpack(&mut status),
+        Err(Error::BadStatus { status: 404 })
+    );
+}
+
+// The 3-byte length was sign-extended: with its top bit set, the range was past the buffer.
+#[test]
+fn unpack_reads_the_long_length_as_unsigned() {
+    let mut transport = Abridged::new();
+    let mut packet = vec![0x7f, 0, 0, 0x80, 1, 2, 3, 4];
+    assert_eq!(transport.unpack(&mut packet), Err(Error::MissingBytes));
+}
