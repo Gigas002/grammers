@@ -16,7 +16,7 @@ use grammers_tl_types::{self as tl, enums::InputPeer};
 use jiff::Timestamp;
 use tracing::{Level, enabled, warn};
 
-use super::{Client, IterBuffer};
+use super::{Client, IterBuffer, NOT_MODIFIED_REASON};
 use crate::media::{InputMedia, Media};
 use crate::message::{InputMessage, InputReactions, Message};
 use crate::utils::{generate_random_id, generate_random_ids};
@@ -132,25 +132,25 @@ fn input_reply_to(reply_to_msg_id: i32) -> tl::enums::InputReplyTo {
     .into()
 }
 
-/// Flatten a `messages.Messages` response into its messages, users and chats.
-///
-/// Panics on `NotModified`, which is only returned when a non-zero `hash` was sent.
-pub(crate) fn unpack_messages(
-    res: tl::enums::messages::Messages,
-) -> (
+type UnpackedMessages = (
     Vec<tl::enums::Message>,
     Vec<tl::enums::User>,
     Vec<tl::enums::Chat>,
-) {
+);
+
+/// Flatten a `messages.Messages` response into its messages, users and chats.
+///
+/// Fails on `NotModified`, which is only returned when a non-zero `hash` was sent.
+pub(crate) fn unpack_messages(
+    res: tl::enums::messages::Messages,
+) -> Result<UnpackedMessages, InvocationError> {
     use tl::enums::messages::Messages;
 
     match res {
-        Messages::Messages(m) => (m.messages, m.users, m.chats),
-        Messages::Slice(m) => (m.messages, m.users, m.chats),
-        Messages::ChannelMessages(m) => (m.messages, m.users, m.chats),
-        Messages::NotModified(_) => {
-            panic!("API returned Messages::NotModified even though GetMessages was used")
-        }
+        Messages::Messages(m) => Ok((m.messages, m.users, m.chats)),
+        Messages::Slice(m) => Ok((m.messages, m.users, m.chats)),
+        Messages::ChannelMessages(m) => Ok((m.messages, m.users, m.chats)),
+        Messages::NotModified(_) => Err(InvocationError::Dropped(NOT_MODIFIED_REASON)),
     }
 }
 
@@ -219,7 +219,7 @@ impl<R: tl::RemoteCall<Return = tl::enums::messages::Messages>> IterBuffer<R, Me
                 (m.messages, m.users, m.chats, None)
             }
             Messages::NotModified(_) => {
-                panic!("API returned Messages::NotModified even though hash = 0")
+                return Err(InvocationError::Dropped(NOT_MODIFIED_REASON));
             }
         };
 
@@ -559,7 +559,7 @@ impl Client {
     /// Gives [`PeerId::self_user`] its real identifier, needed to know which messages are there.
     ///
     /// Other peers are returned as they are.
-    async fn resolve_self(&self, peer: PeerRef) -> Result<PeerRef, InvocationError> {
+    pub(crate) async fn resolve_self(&self, peer: PeerRef) -> Result<PeerRef, InvocationError> {
         if peer.id.bare_id().is_some() {
             return Ok(peer);
         }
@@ -1073,7 +1073,7 @@ impl Client {
             }
         };
 
-        let (messages, users, chats) = unpack_messages(res);
+        let (messages, users, chats) = unpack_messages(res)?;
 
         let peers = self.build_peer_map(users, chats).await;
         Ok(messages
@@ -1187,7 +1187,7 @@ impl Client {
                 .await
         }?;
 
-        let (messages, users, chats) = unpack_messages(result);
+        let (messages, users, chats) = unpack_messages(result)?;
 
         let peers = self.build_peer_map(users, chats).await;
         let mut map = messages
@@ -1233,7 +1233,7 @@ impl Client {
                 .await
         }?;
 
-        let (messages, users, chats) = unpack_messages(result);
+        let (messages, users, chats) = unpack_messages(result)?;
 
         let peers = self.build_peer_map(users, chats).await;
         Ok(messages
@@ -1418,7 +1418,7 @@ impl Client {
                 min_id: 0,
             })
             .await?;
-        let (messages, users, chats) = unpack_messages(res);
+        let (messages, users, chats) = unpack_messages(res)?;
         let peers = self.build_peer_map(users, chats).await;
         Ok(messages
             .into_iter()

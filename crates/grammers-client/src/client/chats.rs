@@ -19,7 +19,7 @@ use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use grammers_tl_types as tl;
 use tracing::warn;
 
-use super::{Client, IterBuffer};
+use super::{Client, IterBuffer, NOT_MODIFIED_REASON};
 use crate::media::Photo;
 use crate::message::Message;
 use crate::peer::ActionSender;
@@ -113,14 +113,10 @@ impl ParticipantIter {
                     .invoke(&tl::functions::messages::GetFullChat { chat_id: *chat_id })
                     .await?;
 
-                let chat = match full.full_chat {
-                    tl::enums::ChatFull::Full(chat) => chat,
-                    tl::enums::ChatFull::ChannelFull(_) => panic!(
-                        "API returned ChannelFull even though messages::GetFullChat was used"
-                    ),
-                    tl::enums::ChatFull::CommunityFull(_) => panic!(
-                        "API returned CommunityFull even though messages::GetFullChat was used"
-                    ),
+                let tl::enums::ChatFull::Full(chat) = full.full_chat else {
+                    return Err(InvocationError::Dropped(
+                        "the response is not from a small group chat",
+                    ));
                 };
 
                 // Don't actually care for the chats, just the users.
@@ -150,7 +146,7 @@ impl ParticipantIter {
                     match iter.client.invoke(&iter.request).await? {
                         Participants(p) => (p.count, p.participants, p.chats, p.users),
                         NotModified => {
-                            panic!("API returned Dialogs::NotModified even though hash = 0")
+                            return Err(InvocationError::Dropped(NOT_MODIFIED_REASON));
                         }
                     };
 
@@ -399,17 +395,17 @@ impl Client {
     /// # }
     /// ```
     pub async fn get_me(&self) -> Result<User, InvocationError> {
-        let mut res = self
+        let me = self
             .invoke(&tl::functions::users::GetUsers {
                 id: vec![tl::enums::InputUser::UserSelf],
             })
-            .await?;
+            .await?
+            .pop()
+            .ok_or(InvocationError::Dropped(
+                "the response does not have the logged-in user",
+            ))?;
 
-        if res.len() != 1 {
-            panic!("fetching only one user should exactly return one user");
-        }
-
-        Ok(User::from_raw(self, res.pop().unwrap()))
+        Ok(User::from_raw(self, me))
     }
 
     /// Iterate over the participants of a chat.
@@ -610,7 +606,7 @@ impl Client {
     /// # }
     /// ```
     pub async fn resolve_peer<C: Into<PeerRef>>(&self, peer: C) -> Result<Peer, InvocationError> {
-        let peer = peer.into();
+        let peer = self.resolve_self(peer.into()).await?;
         let mut peers = match peer.id.kind() {
             PeerKind::User => {
                 let res = self
@@ -618,9 +614,6 @@ impl Client {
                         id: vec![peer.into()],
                     })
                     .await?;
-                if res.len() > 1 {
-                    panic!("fetching only one user should exactly return one user");
-                }
                 self.build_peer_map(res, Vec::new()).await
             }
             PeerKind::Chat => {
@@ -633,9 +626,6 @@ impl Client {
                     tl::enums::messages::Chats::Chats(chats) => chats.chats,
                     tl::enums::messages::Chats::Slice(chat_slice) => chat_slice.chats,
                 };
-                if res.len() > 1 {
-                    panic!("fetching only one chat should exactly return one chat");
-                }
                 self.build_peer_map(Vec::new(), res).await
             }
             PeerKind::Channel => {
@@ -648,9 +638,6 @@ impl Client {
                     tl::enums::messages::Chats::Chats(chats) => chats.chats,
                     tl::enums::messages::Chats::Slice(chat_slice) => chat_slice.chats,
                 };
-                if res.len() > 1 {
-                    panic!("fetching only one channel should exactly return one chat");
-                }
                 self.build_peer_map(Vec::new(), res).await
             }
         };

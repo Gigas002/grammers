@@ -598,3 +598,44 @@ async fn updates_of_messages_without_peer_are_raw() {
     let update = Update::from_raw(&client, update.into(), state, peers);
     assert!(matches!(update, Update::Raw(_)));
 }
+
+#[tokio::test]
+async fn unexpected_responses_are_errors() {
+    let client = test_server::client(|_, request| {
+        if tl::functions::messages::GetDialogs::from_boxed_bytes(request).is_ok() {
+            let dialogs: tl::enums::messages::Dialogs =
+                tl::types::messages::DialogsNotModified { count: 1 }.into();
+            Ok(dialogs.to_bytes())
+        } else if tl::functions::users::GetUsers::from_boxed_bytes(request).is_ok() {
+            Ok(Vec::<tl::enums::User>::new().to_bytes())
+        } else if tl::functions::channels::GetParticipants::from_boxed_bytes(request).is_ok() {
+            Ok(tl::enums::channels::ChannelParticipants::NotModified.to_bytes())
+        } else {
+            let messages: tl::enums::messages::Messages =
+                tl::types::messages::MessagesNotModified { count: 1 }.into();
+            Ok(messages.to_bytes())
+        }
+    })
+    .await;
+    let channel = PeerId::channel_unchecked(CHAT).to_ambient_ref();
+
+    fn is_dropped<T>(result: Result<T, InvocationError>) -> bool {
+        matches!(result, Err(InvocationError::Dropped(_)))
+    }
+    assert!(is_dropped(client.iter_dialogs().next().await));
+    assert!(is_dropped(client.get_me().await));
+    assert!(is_dropped(client.iter_participants(channel).next().await));
+    assert!(is_dropped(client.iter_messages(chat()).next().await));
+    assert!(is_dropped(
+        client.get_unread_mentions(chat(), None, 0, 1).await
+    ));
+}
+
+#[tokio::test]
+async fn resolve_peer_finds_yourself() {
+    let client = test_server::client(|_, _| Ok(vec![user(SELF_ID)].to_bytes())).await;
+
+    let peer = PeerId::self_user().to_ambient_ref();
+    let peer = client.resolve_peer(peer).await.unwrap();
+    assert_eq!(peer.id(), PeerId::user_unchecked(SELF_ID));
+}

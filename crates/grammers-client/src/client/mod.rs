@@ -57,6 +57,9 @@ mod updates;
 #[cfg(test)]
 mod tests;
 
+/// Why a request failed if Telegram answers that nothing changed since the last one.
+const NOT_MODIFIED_REASON: &str = "the response is not modified, but no hash was sent";
+
 #[cfg(feature = "account-settings")]
 pub use account_settings::{
     AuthorizationInfo, CloudPasswordSettings, CloudPasswordState, GlobalPrivacyConfig,

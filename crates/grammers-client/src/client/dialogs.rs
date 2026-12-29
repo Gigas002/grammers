@@ -10,7 +10,7 @@ use grammers_mtsender::InvocationError;
 use grammers_session::types::{PeerKind, PeerRef, UpdateState};
 use grammers_tl_types as tl;
 
-use super::{Client, IterBuffer};
+use super::{Client, IterBuffer, NOT_MODIFIED_REASON};
 use crate::peer::Dialog;
 
 const MAX_LIMIT: usize = 100;
@@ -80,7 +80,7 @@ impl DialogIter {
                 (d.dialogs, d.messages, d.users, d.chats)
             }
             Dialogs::NotModified(_) => {
-                panic!("API returned Dialogs::NotModified even though hash = 0")
+                return Err(InvocationError::Dropped(NOT_MODIFIED_REASON));
             }
         };
 
