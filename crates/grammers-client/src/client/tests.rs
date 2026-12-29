@@ -20,6 +20,7 @@ use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
 use crate::client::{PasswordToken, SignInError};
 use crate::media::{InputMedia, InputVideo, Uploaded};
 use crate::message::Message;
+use crate::peer::User;
 use crate::test_server::{self, OTHER_DC, SELF_ID, message, messages_slice};
 use crate::update::Update;
 
@@ -724,4 +725,22 @@ async fn albums_keep_the_options_of_uploaded_media() {
     assert!(video.spoiler);
     assert_eq!(video.video_cover, Some(tl::enums::InputPhoto::Empty));
     assert_eq!(video.video_timestamp, Some(3));
+}
+
+#[tokio::test]
+async fn only_bots_that_allow_it_can_be_added_to_chats() {
+    let client = test_server::client(|_, _| Err((500, "UNEXPECTED"))).await;
+    for (is_bot, nochats, expected) in [
+        (true, false, true),
+        (true, true, false),
+        (false, false, false),
+    ] {
+        let tl::enums::User::User(mut raw) = user(1) else {
+            panic!("no user")
+        };
+        raw.bot = is_bot;
+        raw.bot_nochats = nochats;
+        let user = User::from_raw(&client, raw.into());
+        assert_eq!(user.bot_supports_chats(), expected);
+    }
 }
