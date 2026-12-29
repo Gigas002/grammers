@@ -99,7 +99,7 @@
 //! - `entities`: Enables typed Layer 238 message entity codec, safe UTF-16/UTF-8 conversion, and Telegram-flavor Markdown parsing.
 //! - `markdown`: Enables CommonMark Markdown to MessageEntity parsing (implies `entities`).
 //! - `html`: Enables HTML to MessageEntity parsing (implies `entities`).
-//! - `auth-extended`: Enables QR login, email verification, login code resend, and nearest-DC discovery.
+//! - `auth-extended`: Enables QR login, email verification, login code resend, signing up, and nearest-DC discovery.
 //! - `reactions`: Enables the reactions that can be added to a message, per-emoji toggling, and who-reacted listing.
 //! - `stickers`: Enables sticker sets, recent stickers, saved GIFs, and sticker sending.
 //! - `inline-bots`: Enables full inline result classification and extended send options.

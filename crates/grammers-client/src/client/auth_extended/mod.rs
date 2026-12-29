@@ -6,7 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! Extended authentication helpers: QR login tokens, email verification,
+//! Extended authentication helpers: QR login tokens, email verification, signing up,
 //! login code resend, and nearest-DC discovery.
 
 #![cfg(feature = "auth-extended")]
@@ -291,6 +291,104 @@ impl Client {
         })
     }
 
+    /// Create an account, after [`Client::sign_in`] fails with [`SignInError::SignUpRequired`].
+    ///
+    /// This accepts the terms in the error, which have to be shown before. The last name can be
+    /// empty. People who have this phone number in their contacts are told about it if
+    /// `notify_contacts` is true.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # async fn f(client: grammers_client::Client, token: grammers_client::client::LoginToken) -> Result<(), Box<dyn std::error::Error>> {
+    /// use grammers_client::SignInError;
+    ///
+    /// match client.sign_in(&token, "12345").await {
+    ///     Err(SignInError::SignUpRequired(terms)) => {
+    ///         if let Some(terms) = terms {
+    ///             println!("By continuing, you accept: {}", terms.text);
+    ///         }
+    ///         client.sign_up(&token, "Alice", "", true).await?;
+    ///     }
+    ///     result => drop(result?),
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// If the request fails, for example because the code of this token wasn't correct, or because
+    /// Telegram doesn't let this application create accounts.
+    pub async fn sign_up(
+        &self,
+        token: &LoginToken,
+        first_name: &str,
+        last_name: &str,
+        notify_contacts: bool,
+    ) -> Result<User, SignInError> {
+        let authorization = self
+            .invoke(&tl::functions::auth::SignUp {
+                no_joined_notifications: !notify_contacts,
+                phone_number: token.phone.clone(),
+                phone_code_hash: token.raw.phone_code_hash.clone(),
+                first_name: first_name.to_owned(),
+                last_name: last_name.to_owned(),
+            })
+            .await
+            .map_err(SignInError::Other)?;
+        match authorization {
+            tl::enums::auth::Authorization::Authorization(authorization) => self
+                .complete_login(authorization)
+                .await
+                .map_err(SignInError::Other),
+            tl::enums::auth::Authorization::SignUpRequired(required) => {
+                Err(SignInError::sign_up(required))
+            }
+        }
+    }
+
+    /// Fetch the new terms of service, if they changed and have to be accepted.
+    ///
+    /// Whoever declines them has to delete the account. The returned time is when to ask again
+    /// whether there are new ones, in seconds since the Unix epoch.
+    ///
+    /// # Errors
+    ///
+    /// If the request fails.
+    pub async fn new_terms_of_service(
+        &self,
+    ) -> Result<(Option<tl::types::help::TermsOfService>, i32), InvocationError> {
+        Ok(
+            match self
+                .invoke(&tl::functions::help::GetTermsOfServiceUpdate {})
+                .await?
+            {
+                tl::enums::help::TermsOfServiceUpdate::Empty(update) => (None, update.expires),
+                tl::enums::help::TermsOfServiceUpdate::Update(update) => {
+                    let tl::enums::help::TermsOfService::Service(terms) = update.terms_of_service;
+                    (Some(terms), update.expires)
+                }
+            },
+        )
+    }
+
+    /// Accept the terms from [`Client::new_terms_of_service`].
+    ///
+    /// # Errors
+    ///
+    /// If the request fails.
+    pub async fn accept_terms_of_service(
+        &self,
+        terms: &tl::types::help::TermsOfService,
+    ) -> Result<(), InvocationError> {
+        self.invoke(&tl::functions::help::AcceptTermsOfService {
+            id: terms.id.clone(),
+        })
+        .await
+        .map(drop)
+    }
+
     /// Send an email verification code (`account.sendVerifyEmailCode`).
     pub async fn send_verify_email_code(
         &self,
@@ -355,8 +453,8 @@ impl Client {
                         .map_err(SignInError::Other)?;
                     Ok(QrLoginState::Authorized(Box::new(user)))
                 }
-                tl::enums::auth::Authorization::SignUpRequired(_) => {
-                    Err(SignInError::SignUpRequired)
+                tl::enums::auth::Authorization::SignUpRequired(required) => {
+                    Err(SignInError::sign_up(required))
                 }
             },
         }

@@ -193,7 +193,7 @@ stay there.
   rule of TDLib.
 - [x] 2a.8 Deleting a history, and views and reading up to a message (→ 6.1); test: requests for
   each kind of chat.
-- [ ] 2a.9 Signing up (→ 8.3), in feature `auth-extended`; test: from the code to the account.
+- [x] 2a.9 Signing up (→ 8.3), in feature `auth-extended`; test: from the code to the account.
 - [ ] 2a.10 Being online, sensitive content, and when contacts join (→ 8.6), in feature
   `account-settings`; test: requests.
 - [ ] 2a.11 Sponsored messages (→ 14.7), in feature `sponsored`; test: requests, and each answer to

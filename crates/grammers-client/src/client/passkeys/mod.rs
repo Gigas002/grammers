@@ -196,8 +196,8 @@ impl Client {
             Ok(tl::enums::auth::Authorization::Authorization(auth)) => {
                 self.complete_login(auth).await.map_err(SignInError::Other)
             }
-            Ok(tl::enums::auth::Authorization::SignUpRequired(_)) => {
-                Err(SignInError::SignUpRequired)
+            Ok(tl::enums::auth::Authorization::SignUpRequired(required)) => {
+                Err(SignInError::sign_up(required))
             }
             Err(err) if err.is("SESSION_PASSWORD_NEEDED") => {
                 let token = self

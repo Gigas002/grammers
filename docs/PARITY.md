@@ -22,7 +22,7 @@ with Telegram's servers.
 
 | Area | Covered | Partly | Missing | Not applicable | All |
 | ---- | ------: | -----: | ------: | -------------: | --: |
-| Logging in and sessions | 30 | | 13 | 2 | 45 |
+| Logging in and sessions | 32 | | 11 | 2 | 45 |
 | Password and email | 8 | 2 | 11 | | 21 |
 | Account and profile | 14 | | 39 | | 53 |
 | Contacts and users | 17 | | 15 | | 32 |
@@ -47,7 +47,7 @@ with Telegram's servers.
 | Network and proxies | 7 | | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **273** | **9** | **825** | **40** | **1147** |
+| **All** | **275** | **9** | **823** | **40** | **1147** |
 
 ## What has no function
 
@@ -81,7 +81,7 @@ TDLib also does this without being asked, or behind an option:
 | `logOut` | Covered | `Client::sign_out` |
 | `close` | Covered | `Client::disconnect` |
 | `setDatabaseEncryptionKey` | Covered | `SqliteSession::open_encrypted`, `SqliteSession::rotate_encryption_key` |
-| `registerUser`, `acceptTermsOfService` | Missing → 8 | `SignInError::SignUpRequired` is all there is |
+| `registerUser`, `acceptTermsOfService` | Covered | `Client::sign_up`, `Client::new_terms_of_service`, `Client::accept_terms_of_service` (feature `auth-extended`); Telegram only lets official apps sign up |
 | `resetAuthenticationEmailAddress`, `requestAuthenticationPasswordRecovery`, `checkAuthenticationPasswordRecoveryCode`, `recoverAuthenticationPassword` | Missing → 8 | Recovering access |
 | `checkAuthenticationPremiumPurchase`, `setAuthenticationPremiumPurchaseTransaction`, `checkAuthenticationWebToken`, `dismissWebToken`, `sendAuthenticationFirebaseSms`, `reportAuthenticationCodeMissing`, `setApplicationVerificationToken` | Missing → 16 | Only for official apps |
 | `destroy` | Not applicable | The session's file belongs to the application, which can delete it |
