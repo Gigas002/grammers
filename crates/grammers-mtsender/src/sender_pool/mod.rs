@@ -703,10 +703,12 @@ async fn run_sender(
                         }
                     }
                 },
-                Err(_) => {
+                Err(err) => {
                     if home_sender {
                         let _ = updates.try_send(UpdatesLike::ConnectionClosed);
                     }
+                    // The sender only failed the requests it was given.
+                    fail_requests(Vec::new(), rpc_rx, err.into()).await;
                     break;
                 },
             },

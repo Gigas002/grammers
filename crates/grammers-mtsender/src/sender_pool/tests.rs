@@ -211,3 +211,37 @@ async fn connecting_has_a_time_limit() {
         );
     }
 }
+
+// Requests which were still in the channel when their connection failed were dropped, with an
+// error that says the pool is not running and which is not retried.
+#[tokio::test]
+async fn requests_of_a_failed_connection_get_its_error() {
+    let (listener, address) = listen().await;
+    let addr = ServerAddr::Tcp { address };
+    let sender = connect_with_auth(
+        Box::new(transport::Full::new()) as Box<dyn transport::Transport + Send>,
+        addr,
+        [0x42; 256],
+    )
+    .await
+    .unwrap();
+    drop(listener.accept().await.unwrap());
+
+    let (rpc_tx, rpc_rx) = mpsc::unbounded_channel();
+    let results = (0..100)
+        .map(|_| {
+            let (tx, rx) = oneshot::channel();
+            let body = vec![0; 4];
+            rpc_tx.send(Rpc { body, tx }).unwrap();
+            rx
+        })
+        .collect::<Vec<_>>();
+    let (updates_tx, _updates_rx) = mpsc::channel(1);
+    run_sender(sender, rpc_rx, updates_tx, false).await;
+
+    for result in results {
+        let result = result.await.expect("the request was dropped");
+        assert!(matches!(result, Err(InvocationError::Io(_))), "{result:?}");
+    }
+    assert!(rpc_tx.is_closed());
+}
