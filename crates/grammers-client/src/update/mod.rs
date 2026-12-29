@@ -12,6 +12,8 @@
 //! Keep in mind that **these fields are not part of the semantic versioning guarantees**.
 
 mod callback_query;
+#[cfg(feature = "desktop-updates")]
+pub mod desktop;
 mod guestchat_query;
 mod inline_query;
 mod inline_send;
@@ -22,6 +24,8 @@ mod raw;
 mod update;
 
 pub use callback_query::CallbackQuery;
+#[cfg(feature = "desktop-updates")]
+pub use desktop::DesktopUpdate;
 pub use guestchat_query::GuestChatQuery;
 pub use inline_query::{Article, InlineQuery};
 pub use inline_send::InlineSend;

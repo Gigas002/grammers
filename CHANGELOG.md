@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - Unit test suites for `grammers-crypto::{dh,aes}`, `grammers-mtsender::{net::{http_connect,mtproxy},configuration}`, and `grammers-session::peer`.
 - `grammers-crypto::aead` (opt-in `aead` Cargo feature): `ChaCha20-Poly1305` sealed envelope encryption (`EnvelopeFormat`, `SecretKey` with redacted `Debug`, domain-separated SHA-256 KDF, random 96-bit nonces, `Zeroizing` key and plaintext buffers).
 - `grammers-session` (opt-in `encrypted-storage` Cargo feature): `open_encrypted`, `rotate_encryption_key`, and `is_encrypted` on both `SqliteSession` and `TursoSession` encrypting persisted MTProto auth keys and peer access hashes at rest with automatic in-place legacy migration and redacted `Debug`.
+- `grammers-mtsender` / `grammers-client` (opt-in `scheduler` Cargo feature): 3-lane priority `RequestScheduler` (`Interactive` > `Media` > `Background`), structured `RpcFailureKind` classification, per-method and global cooldown enforcement, bounded retries, and clock injection (`SchedulerClock`).
+- `grammers-mtsender` (`proxy` feature & `ConnectionParams`): typed `ProxyConfig` (including `http_only`), `ping_proxy`, `ProxyPool` round-robin failover with callback hook, and `ConnectionParams::ipv6_fallback`.
+- `grammers-crypto` / `grammers-client` (opt-in `cdn` Cargo feature): MTProto S6 AES-256-CTR offset decryption and mandatory constant-time SHA-256 block verification for `upload.File::CdnRedirect` (`help.getCdnConfig`, `upload.getCdnFile`, `upload.reuploadCdnFile`, `upload.getCdnFileHashes`).
+- `grammers-client` (opt-in `transfers` Cargo feature): byte-range and offset-resumable `DownloadIter`, `.part` resumable `Client::download_resumable`, upload progress/cancellation/size guardrails (`UploadOptions`), and `FILE_REFERENCE_EXPIRED` refresh hook.
+- `grammers-client` (opt-in `desktop-updates` Cargo feature) & `grammers-session`: typed `DesktopUpdate` decoder covering 16 desktop state-sync update families, plus out-of-order and multi-hour offline-gap `MessageBox` replay tests.
 
 ### Changed
 

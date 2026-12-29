@@ -102,3 +102,36 @@ fn auto_sleep_enforces_tries_and_threshold() {
     };
     assert_eq!(no_io_retry.should_retry(&io_ctx(1)), ControlFlow::Break(()));
 }
+
+#[test]
+fn address_candidates_orders_ipv4_and_ipv6_with_fallback() {
+    use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
+
+    let dc = DcOption {
+        id: 2,
+        ipv4: SocketAddrV4::new(Ipv4Addr::new(149, 154, 167, 51), 443),
+        ipv6: SocketAddrV6::new(
+            Ipv6Addr::new(0x2001, 0x67c, 0x4e8, 0xf002, 0, 0, 0, 0xa),
+            443,
+            0,
+            0,
+        ),
+        auth_key: None,
+    };
+    assert_eq!(
+        address_candidates(&dc, false, false),
+        vec![SocketAddr::V4(dc.ipv4)]
+    );
+    assert_eq!(
+        address_candidates(&dc, true, false),
+        vec![SocketAddr::V6(dc.ipv6)]
+    );
+    assert_eq!(
+        address_candidates(&dc, false, true),
+        vec![SocketAddr::V4(dc.ipv4), SocketAddr::V6(dc.ipv6)]
+    );
+    assert_eq!(
+        address_candidates(&dc, true, true),
+        vec![SocketAddr::V6(dc.ipv6), SocketAddr::V4(dc.ipv4)]
+    );
+}

@@ -209,4 +209,12 @@ impl Update {
             Update::Raw(update) => &update.raw,
         }
     }
+
+    /// Decodes desktop state-sync updates (drafts, pins, folders, read marks, notifications,
+    /// blocks, typing, reactions, authorizations, chat metadata, and forum topic pins) into
+    /// a typed [`super::DesktopUpdate`]. Requires the opt-in `desktop-updates` Cargo feature.
+    #[cfg(feature = "desktop-updates")]
+    pub fn desktop(&self) -> Option<super::DesktopUpdate> {
+        super::DesktopUpdate::from_raw(self.raw())
+    }
 }

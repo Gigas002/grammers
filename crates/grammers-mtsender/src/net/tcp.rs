@@ -80,22 +80,22 @@ impl NetStream {
 
         match scheme {
             "http" => {
-                if !matches!(proxy.path(), "" | "/")
-                    || proxy.query().is_some()
-                    || proxy.fragment().is_some()
-                {
+                if !matches!(proxy.path(), "" | "/") || proxy.fragment().is_some() {
                     return Err(io::Error::new(
                         ErrorKind::InvalidInput,
-                        "HTTP proxy URL cannot have a path, query, or fragment",
+                        "HTTP proxy URL cannot have a path or fragment",
                     ));
                 }
-                let authenticate = !username.is_empty() || proxy.password().is_some();
-                let request =
-                    super::http_connect::build_request(addr, &username, &password, authenticate)?;
+                let http_only = super::proxy::parse_http_only_query(&proxy)?;
                 let proxy_addr = resolve_proxy_host(&host.to_string(), port).await?;
                 let mut stream = TcpStream::connect(proxy_addr).await?;
                 let _ = stream.set_nodelay(true);
-                super::http_connect::handshake(&mut stream, &request).await?;
+                if !http_only {
+                    let user = (!username.is_empty()).then_some(username.as_str());
+                    let pass = proxy.password().map(|_| password.as_str());
+                    let request = super::http_connect::build_request(addr, user, pass)?;
+                    super::http_connect::handshake(&mut stream, &request).await?;
+                }
                 Ok(NetStream::Tcp(stream))
             }
             "socks5" | "socks5h" => {
@@ -126,7 +126,10 @@ impl NetStream {
 }
 
 #[cfg(feature = "proxy")]
-async fn resolve_proxy_host(host: &str, port: u16) -> std::io::Result<std::net::SocketAddr> {
+pub(crate) async fn resolve_proxy_host(
+    host: &str,
+    port: u16,
+) -> std::io::Result<std::net::SocketAddr> {
     use std::io::{self, ErrorKind};
     use std::net::{IpAddr, SocketAddr};
 

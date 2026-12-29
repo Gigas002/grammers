@@ -17,3 +17,145 @@ fn cdn_redirect_returns_unsupported_error_instead_of_panicking() {
         other => panic!("expected Io(Unsupported), got {other:?}"),
     }
 }
+
+#[cfg(feature = "cdn")]
+#[test]
+fn cdn_chunk_decryption_verifies_hashes_and_rejects_tampering() {
+    let key = [0x42u8; 32];
+    let iv = [0x24u8; 16];
+    let plaintext = b"verified telegram cdn chunk payload!123456789012".to_vec();
+    let hash = grammers_crypto::sha256_concat(&[&plaintext]).to_vec();
+
+    let mut encrypted = plaintext.clone();
+    grammers_crypto::cdn::decrypt_cdn_chunk(&key, &iv, 0, &mut encrypted).unwrap();
+
+    let file_hashes = vec![tl::enums::FileHash::Hash(tl::types::FileHash {
+        offset: 0,
+        limit: plaintext.len() as i32,
+        hash,
+    })];
+    let redirect = tl::types::upload::FileCdnRedirect {
+        dc_id: 203,
+        file_token: vec![1, 2, 3],
+        encryption_key: key.to_vec(),
+        encryption_iv: iv.to_vec(),
+        file_hashes: file_hashes.clone(),
+    };
+
+    let verified =
+        decrypt_and_verify_tl_cdn_chunk(&redirect, 0, encrypted.clone(), &file_hashes).unwrap();
+    assert_eq!(verified, plaintext);
+
+    // Tampered byte must fail hard with InvalidData.
+    let mut tampered = encrypted;
+    tampered[0] ^= 0x80;
+    let err = decrypt_and_verify_tl_cdn_chunk(&redirect, 0, tampered, &file_hashes).unwrap_err();
+    match err {
+        InvocationError::Io(io_err) => assert_eq!(io_err.kind(), io::ErrorKind::InvalidData),
+        other => panic!("expected Io(InvalidData), got {other:?}"),
+    }
+}
+
+#[cfg(feature = "transfers")]
+#[test]
+fn file_reference_error_classifier_matches_all_variants() {
+    assert!(is_file_reference_error("FILE_REFERENCE_EXPIRED"));
+    assert!(is_file_reference_error("FILE_REFERENCE_INVALID"));
+    assert!(is_file_reference_error("FILEREF_UPGRADE_NEEDED"));
+    assert!(!is_file_reference_error("FLOOD_WAIT"));
+}
+
+#[cfg(feature = "transfers")]
+#[tokio::test]
+async fn download_iter_supports_byte_ranges_progress_cancel_and_max_bytes() {
+    use std::sync::Mutex;
+
+    use grammers_mtsender::SenderPool;
+    use grammers_session::storages::MemorySession;
+
+    struct InMemoryBlob(Vec<u8>);
+    impl Downloadable for InMemoryBlob {
+        fn to_raw_input_location(&self) -> Option<tl::enums::InputFileLocation> {
+            None
+        }
+        fn to_data(&self) -> Option<Vec<u8>> {
+            Some(self.0.clone())
+        }
+        fn size(&self) -> Option<usize> {
+            Some(self.0.len())
+        }
+    }
+
+    let pool = SenderPool::new(Arc::new(MemorySession::default()), 1);
+    let client = Client::new(pool.handle);
+    let payload = InMemoryBlob((0u8..100).collect());
+
+    // 1. Byte range slicing + progress callback.
+    let progress = Arc::new(Mutex::new(Vec::new()));
+    let progress_cb = progress.clone();
+    let mut iter = client
+        .iter_download(&payload)
+        .byte_range(10, 35)
+        .unwrap()
+        .on_progress(move |p| progress_cb.lock().unwrap().push(p));
+    let chunk = iter.next().await.unwrap().unwrap();
+    assert_eq!(chunk, (10u8..35).collect::<Vec<_>>());
+    assert!(iter.next().await.unwrap().is_none());
+    assert_eq!(
+        *progress.lock().unwrap(),
+        vec![TransferProgress {
+            transferred_bytes: 25,
+            total_bytes: Some(25),
+        }]
+    );
+
+    // 2. Invalid/unaligned offset fails without panicking.
+    assert!(client.iter_download(&payload).from_offset(-1).is_err());
+    assert!(client.iter_download(&payload).from_offset(123).is_err());
+    assert!(client.iter_download(&payload).byte_range(20, 10).is_err());
+
+    // 3. Cancellation returns Interrupted immediately.
+    let cancel = TransferCancel::new();
+    cancel.cancel();
+    let mut cancelled_iter = client.iter_download(&payload).cancel_token(cancel.clone());
+    match cancelled_iter.next().await.unwrap_err() {
+        InvocationError::Io(e) => assert_eq!(e.kind(), io::ErrorKind::Interrupted),
+        other => panic!("expected Interrupted, got {other:?}"),
+    }
+
+    // 4. max_bytes guardrail rejects oversized downloads & uploads.
+    let mut capped = client.iter_download(&payload).max_bytes(50);
+    match capped.next().await.unwrap_err() {
+        InvocationError::Io(e) => assert_eq!(e.kind(), io::ErrorKind::InvalidData),
+        other => panic!("expected InvalidData, got {other:?}"),
+    }
+
+    let mut cursor = std::io::Cursor::new(vec![0u8; 200]);
+    let upload_err = client
+        .upload_stream_with_options(
+            &mut cursor,
+            200,
+            "big.bin".into(),
+            UploadOptions {
+                max_bytes: Some(100),
+                ..UploadOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(upload_err.kind(), io::ErrorKind::InvalidInput);
+
+    let cancel_err = client
+        .upload_stream_with_options(
+            &mut cursor,
+            200,
+            "cancelled.bin".into(),
+            UploadOptions {
+                cancel: Some(cancel),
+                ..UploadOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(cancel_err.kind(), io::ErrorKind::Interrupted);
+}

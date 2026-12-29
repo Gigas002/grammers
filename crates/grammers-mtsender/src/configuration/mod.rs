@@ -6,13 +6,17 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use std::net::SocketAddr;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::ops::ControlFlow;
 use std::time::Duration;
 
 use grammers_mtproto::transport::{self, Transport};
+use grammers_session::types::DcOption;
 
 use crate::errors::{InvocationError, RpcError};
+#[cfg(feature = "proxy")]
+use crate::net::proxy::ProxyPool;
 
 const DEFAULT_LOCALE: &str = "en";
 
@@ -54,8 +58,17 @@ pub struct ConnectionParams {
     #[cfg(feature = "proxy")]
     pub proxy_url: Option<String>,
 
+    /// Optional rotating proxy pool with failover support. When set and non-empty,
+    /// takes precedence over `proxy_url`. Requires the `proxy` feature.
+    #[cfg(feature = "proxy")]
+    pub proxy_pool: Option<ProxyPool>,
+
     /// Whether to connect via IPv6 instead of defaulting to IPv4.
     pub use_ipv6: bool,
+
+    /// When `true`, automatically falls back to the alternate IP family (IPv6 -> IPv4
+    /// or IPv4 -> IPv6) if the preferred family fails with an I/O error.
+    pub ipv6_fallback: bool,
 
     /// The retry policy to use when encountering errors after invoking a request.
     pub retry_policy: Box<dyn RetryPolicy>,
@@ -162,8 +175,11 @@ impl Default for ConnectionParams {
             system_lang_code,
             lang_code,
             use_ipv6: false,
+            ipv6_fallback: false,
             #[cfg(feature = "proxy")]
             proxy_url: None,
+            #[cfg(feature = "proxy")]
+            proxy_pool: None,
             retry_policy: Box::new(super::AutoSleep::default()),
             updates_channel_capacity: NonZeroUsize::new(100).unwrap(),
             transport: Box::new(|| Box::new(transport::Full::new())),
@@ -216,6 +232,31 @@ impl Default for AutoSleep {
             tries: NonZeroU32::MIN,
             threshold: Duration::from_secs(60),
             io_errors_as_flood_of: Some(Duration::from_secs(1)),
+        }
+    }
+}
+
+/// Computes the ordered list of datacenter socket addresses to try for `dc` given
+/// `use_ipv6` and `ipv6_fallback`.
+pub fn address_candidates(dc: &DcOption, use_ipv6: bool, ipv6_fallback: bool) -> Vec<SocketAddr> {
+    let v4 = SocketAddr::V4(dc.ipv4);
+    let v6 = SocketAddr::V6(dc.ipv6);
+    match (use_ipv6, ipv6_fallback) {
+        (false, false) => vec![v4],
+        (true, false) => vec![v6],
+        (false, true) => {
+            if dc.ipv6.port() != 0 && !dc.ipv6.ip().is_unspecified() {
+                vec![v4, v6]
+            } else {
+                vec![v4]
+            }
+        }
+        (true, true) => {
+            if dc.ipv4.port() != 0 && !dc.ipv4.ip().is_unspecified() {
+                vec![v6, v4]
+            } else {
+                vec![v6]
+            }
         }
     }
 }

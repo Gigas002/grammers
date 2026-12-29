@@ -27,7 +27,7 @@ use tokio::{
 };
 use tracing::{debug, info, warn};
 
-use crate::configuration::{ConnectionParams, RetryContext};
+use crate::configuration::{ConnectionParams, RetryContext, address_candidates};
 use crate::errors::{InvocationError, ReadError};
 use crate::{Sender, ServerAddr, connect, connect_with_auth};
 
@@ -412,33 +412,26 @@ impl SenderPoolRunner {
         &mut self,
         dc_option: &DcOption,
     ) -> Result<Sender<Box<dyn transport::Transport + Send>, mtp::Encrypted>, InvocationError> {
-        let make_transport = || -> Result<Box<dyn transport::Transport + Send>, InvocationError> {
-            #[cfg(feature = "proxy")]
-            if let Some(proxy) = self.connection_params.proxy_url.as_deref()
-                && crate::net::mtproxy::is_mtproxy_url(proxy)
-            {
-                return crate::net::mtproxy::transport_for_proxy(proxy, dc_option.id as i16)
-                    .map_err(InvocationError::Io);
-            }
-            Ok((self.connection_params.transport)())
-        };
-
-        let address = if self.connection_params.use_ipv6 {
-            dc_option.ipv6.into()
-        } else {
-            dc_option.ipv4.into()
-        };
+        let addresses = address_candidates(
+            dc_option,
+            self.connection_params.use_ipv6,
+            self.connection_params.ipv6_fallback,
+        );
 
         #[cfg(feature = "proxy")]
-        let addr = || {
-            if let Some(proxy) = self.connection_params.proxy_url.clone() {
-                ServerAddr::Proxied { address, proxy }
-            } else {
-                ServerAddr::Tcp { address }
-            }
+        let proxy_candidates: Vec<Option<String>> = if let Some(pool) =
+            self.connection_params.proxy_pool.as_ref()
+            && !pool.is_empty()
+        {
+            pool.ordered_candidates()
+                .into_iter()
+                .map(|p| Some(p.to_url()))
+                .collect()
+        } else {
+            vec![self.connection_params.proxy_url.clone()]
         };
         #[cfg(not(feature = "proxy"))]
-        let addr = || ServerAddr::Tcp { address };
+        let proxy_candidates: Vec<Option<String>> = vec![None];
 
         let init_connection = tl::functions::InvokeWithLayer {
             layer: tl::LAYER,
@@ -456,26 +449,84 @@ impl SenderPoolRunner {
             },
         };
 
-        let mut sender = if let Some(auth_key) = dc_option.auth_key {
-            connect_with_auth(make_transport()?, addr(), auth_key)
-                .await
-                .map_err(InvocationError::Io)?
-        } else {
-            connect(make_transport()?, addr()).await?
-        };
+        let mut last_io_err: Option<std::io::Error> = None;
+        #[allow(unused_variables)]
+        for proxy_opt in &proxy_candidates {
+            let make_transport =
+                || -> Result<Box<dyn transport::Transport + Send>, InvocationError> {
+                    #[cfg(feature = "proxy")]
+                    if let Some(proxy) = proxy_opt.as_deref()
+                        && crate::net::mtproxy::is_mtproxy_url(proxy)
+                    {
+                        return crate::net::mtproxy::transport_for_proxy(
+                            proxy,
+                            dc_option.id as i16,
+                        )
+                        .map_err(InvocationError::Io);
+                    }
+                    Ok((self.connection_params.transport)())
+                };
 
-        let enums::Config::Config(remote_config) = match sender.invoke(&init_connection).await {
-            Ok(config) => config,
-            Err(InvocationError::Transport(transport::Error::BadStatus { status: 404 })) => {
-                sender = connect(make_transport()?, addr()).await?;
-                sender.invoke(&init_connection).await?
+            for &address in &addresses {
+                #[cfg(feature = "proxy")]
+                let addr = || {
+                    if let Some(proxy) = proxy_opt.clone() {
+                        ServerAddr::Proxied { address, proxy }
+                    } else {
+                        ServerAddr::Tcp { address }
+                    }
+                };
+                #[cfg(not(feature = "proxy"))]
+                let addr = || ServerAddr::Tcp { address };
+
+                let connect_result = if let Some(auth_key) = dc_option.auth_key {
+                    connect_with_auth(make_transport()?, addr(), auth_key)
+                        .await
+                        .map_err(InvocationError::Io)
+                } else {
+                    connect(make_transport()?, addr()).await
+                };
+
+                let mut sender = match connect_result {
+                    Ok(sender) => sender,
+                    Err(InvocationError::Io(io_err)) => {
+                        last_io_err = Some(io_err);
+                        continue;
+                    }
+                    Err(other) => return Err(other),
+                };
+
+                let enums::Config::Config(remote_config) =
+                    match sender.invoke(&init_connection).await {
+                        Ok(config) => config,
+                        Err(InvocationError::Transport(transport::Error::BadStatus {
+                            status: 404,
+                        })) => {
+                            sender = connect(make_transport()?, addr()).await?;
+                            sender.invoke(&init_connection).await?
+                        }
+                        Err(e) => return Err(e),
+                    };
+
+                self.update_config(remote_config).await?;
+                return Ok(sender);
             }
-            Err(e) => return Err(e),
-        };
 
-        self.update_config(remote_config).await?;
+            #[cfg(feature = "proxy")]
+            if let (Some(pool), Some(err)) = (
+                self.connection_params.proxy_pool.as_ref(),
+                last_io_err.as_ref(),
+            ) {
+                let _ = pool.advance_on_error(err);
+            }
+        }
 
-        Ok(sender)
+        Err(InvocationError::Io(last_io_err.unwrap_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotConnected,
+                "failed to connect to datacenter",
+            )
+        })))
     }
 
     async fn update_config(

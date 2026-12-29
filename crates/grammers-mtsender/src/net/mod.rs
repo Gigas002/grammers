@@ -10,6 +10,8 @@
 pub(crate) mod http_connect;
 #[cfg(feature = "proxy")]
 pub(crate) mod mtproxy;
+#[cfg(feature = "proxy")]
+pub mod proxy;
 mod tcp;
 
 use std::fmt;
