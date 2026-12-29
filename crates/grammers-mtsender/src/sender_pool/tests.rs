@@ -41,9 +41,13 @@ fn session(dcs: &[(i32, SocketAddr)]) -> Arc<MemorySession> {
 
 /// A running pool which does not retry requests.
 fn start_pool(session: Arc<MemorySession>) -> SenderPoolHandle {
+    start_pool_with(session, Default::default())
+}
+
+fn start_pool_with(session: Arc<MemorySession>, params: ConnectionParams) -> SenderPoolHandle {
     let params = ConnectionParams {
         retry_policy: Box::new(NoRetries),
-        ..Default::default()
+        ..params
     };
     let pool = SenderPool::with_configuration(session, 1, params);
     tokio::spawn(pool.runner.run());
@@ -112,7 +116,11 @@ async fn datacenters_with_invalid_addresses_are_ignored() {
         dc_option(2, "dc2.example", 443),
         dc_option(4, "10.0.0.4", 443),
     ];
-    pool.runner.update_dc_options(&options).await.unwrap();
+    pool.runner
+        .connector
+        .update_dc_options(&options)
+        .await
+        .unwrap();
 
     let ipv4 = |id| session.dc_option(id).unwrap().unwrap().ipv4.to_string();
     assert_eq!(ipv4(2), "127.0.0.1:80");
@@ -126,6 +134,7 @@ async fn new_address_of_the_connected_datacenter_is_kept() {
     let pool = SenderPool::new(Arc::clone(&session), 1);
     let connected = session.dc_option(2).unwrap().unwrap();
     pool.runner
+        .connector
         .save_connection(connected, [0x11; 256], &[dc_option(2, "10.0.0.2", 443)])
         .await
         .unwrap();
@@ -144,6 +153,60 @@ async fn invalid_request_bodies_are_errors() {
         let result = pool.raw_invoke_in_dc(2, vec![0; len]).await;
         assert!(
             matches!(result, Err(InvocationError::Dropped(reason)) if reason.contains("body")),
+            "{result:?}"
+        );
+    }
+}
+
+// The pool waited for each connection before looking at the next request, so a datacenter that
+// didn't answer stopped the requests to all the others.
+#[tokio::test]
+async fn slow_datacenter_does_not_stop_the_others() {
+    let (slow, slow_address) = listen().await;
+    let (listener, address) = listen().await;
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        assert!(!read_is_plain(&mut stream).await);
+        stream.write_all(&(-429i32).to_le_bytes()).await.unwrap();
+    });
+
+    let pool = start_pool(session(&[(2, address), (4, slow_address)]));
+    let request = tl::functions::help::GetNearestDc {};
+    tokio::select! {
+        biased;
+        result = pool.invoke_in_dc(4, &request) => panic!("finished first: {result:?}"),
+        result = async {
+            // Only when the pool is connecting to the slow one.
+            let _stream = slow.accept().await.unwrap();
+            pool.invoke_in_dc(2, &request).await
+        } => assert!(
+            matches!(
+                result,
+                Err(InvocationError::Transport(transport::Error::BadStatus { status: 429 }))
+            ),
+            "{result:?}"
+        ),
+    }
+}
+
+// There was no limit, so requests to a server that accepts connections but never answers waited
+// forever.
+#[tokio::test]
+async fn connecting_has_a_time_limit() {
+    let (_listener, address) = listen().await;
+    let params = ConnectionParams {
+        connect_timeout: Duration::from_millis(20),
+        ..Default::default()
+    };
+    let pool = start_pool_with(session(&[(2, address)]), params);
+    let request = tl::functions::help::GetNearestDc {};
+    let results = tokio::join!(
+        pool.invoke_in_dc(2, &request),
+        pool.invoke_in_dc(2, &request)
+    );
+    for result in [results.0, results.1] {
+        assert!(
+            matches!(&result, Err(InvocationError::Io(e)) if e.kind() == std::io::ErrorKind::TimedOut),
             "{result:?}"
         );
     }

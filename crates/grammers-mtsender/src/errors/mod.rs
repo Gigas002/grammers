@@ -299,6 +299,22 @@ impl From<authentication::Error> for InvocationError {
 }
 
 impl InvocationError {
+    /// The same error, for when it affects more than one request.
+    ///
+    /// Not `Clone`, because the errors of the session and I/O can only be kept as text.
+    pub(crate) fn duplicate(&self) -> Self {
+        match self {
+            Self::Session(e) => Self::Session(e.to_string().into()),
+            Self::Rpc(e) => Self::Rpc(e.clone()),
+            Self::Io(e) => Self::Io(io::Error::new(e.kind(), e.to_string())),
+            Self::Deserialize(e) => Self::Deserialize(e.clone()),
+            Self::Transport(e) => Self::Transport(e.clone()),
+            Self::Dropped(reason) => Self::Dropped(reason),
+            Self::InvalidDc => Self::InvalidDc,
+            Self::Authentication(e) => Self::Authentication(e.clone()),
+        }
+    }
+
     /// Matches on the name of the RPC error (case-sensitive).
     ///
     /// Useful in `match` arm guards. A single trailing or leading asterisk (`'*'`) is allowed,

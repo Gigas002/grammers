@@ -9,6 +9,7 @@
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
 use std::num::NonZeroU32;
 use std::ops::{ControlFlow, Deref};
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{fmt, panic};
@@ -21,14 +22,14 @@ use grammers_session::updates::UpdatesLike;
 use grammers_tl_types::{self as tl, Deserializable, enums};
 use tokio::task::AbortHandle;
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{Mutex, mpsc, oneshot},
     task::JoinSet,
-    time::sleep,
+    time::{sleep, timeout},
 };
 use tracing::{debug, info, warn};
 
 use crate::configuration::{ConnectionParams, RetryContext, address_candidates};
-use crate::errors::{InvocationError, ReadError};
+use crate::errors::InvocationError;
 use crate::{Sender, ServerAddr, connect, connect_with_auth};
 
 /// How long to wait after warning the user that the updates was dropped.
@@ -112,13 +113,21 @@ pub struct SenderPool {
 ///
 /// Use [`SenderPool::new`] to create an instance of this type and associated channels.
 pub struct SenderPoolRunner {
-    session: Arc<ErasedSession>,
-    api_id: i32,
-    connection_params: ConnectionParams,
+    connector: Arc<Connector>,
     request_rx: mpsc::UnboundedReceiver<Request>,
     updates_tx: mpsc::Sender<UpdatesLike>,
     connections: Vec<ConnectionInfo>,
-    connection_pool: JoinSet<Result<(), ReadError>>,
+    connection_pool: JoinSet<()>,
+}
+
+/// What the tasks of the connections need to connect to a datacenter.
+struct Connector {
+    session: Arc<ErasedSession>,
+    api_id: i32,
+    connection_params: ConnectionParams,
+    /// Held while saving datacenter options, as this reads them first and connections are made
+    /// at the same time.
+    save_lock: Mutex<()>,
 }
 
 impl Deref for SenderPoolFatHandle {
@@ -279,9 +288,12 @@ impl SenderPool {
 
         Self {
             runner: SenderPoolRunner {
-                session: Arc::clone(&session),
-                api_id,
-                connection_params,
+                connector: Arc::new(Connector {
+                    session: Arc::clone(&session),
+                    api_id,
+                    connection_params,
+                    save_lock: Mutex::new(()),
+                }),
                 request_rx,
                 updates_tx,
                 connections: Vec::new(),
@@ -335,21 +347,19 @@ impl SenderPoolRunner {
     async fn process_request(&mut self, request: Request) -> ControlFlow<()> {
         match request {
             Request::Invoke { dc_id, body, tx } => {
-                let connection = match self
+                let mut rpc = Rpc { body, tx };
+                if let Some(connection) = self
                     .connections
                     .iter()
-                    .find(|connection| connection.dc_id == dc_id)
+                    .find(|connection| connection.dc_id == dc_id && !connection.rpc_tx.is_closed())
                 {
-                    Some(connection) => connection,
-                    None => match self.create_connection(dc_id).await {
-                        Ok(x) => x,
-                        Err(e) => {
-                            let _ = tx.send(Err(e));
-                            return ControlFlow::Continue(());
-                        }
-                    },
-                };
-                let _ = connection.rpc_tx.send(Rpc { body, tx });
+                    match connection.rpc_tx.send(rpc) {
+                        Ok(()) => return ControlFlow::Continue(()),
+                        // It closed just now, so the request is for the next connection.
+                        Err(mpsc::error::SendError(unsent)) => rpc = unsent,
+                    }
+                }
+                self.start_connection(dc_id, rpc);
                 ControlFlow::Continue(())
             }
             Request::CheckRetry {
@@ -364,6 +374,7 @@ impl SenderPoolRunner {
                     error,
                 };
                 let flow = match self
+                    .connector
                     .connection_params
                     .retry_policy
                     .should_retry(&retry_context)
@@ -389,7 +400,28 @@ impl SenderPoolRunner {
         }
     }
 
-    async fn create_connection(&mut self, dc_id: i32) -> Result<&ConnectionInfo, InvocationError> {
+    /// Connecting can take long or never finish, so it's also done in the connection's own task.
+    /// Otherwise, a single datacenter could stop the requests to all of them.
+    fn start_connection(&mut self, dc_id: i32, rpc: Rpc) {
+        let (rpc_tx, rpc_rx) = mpsc::unbounded_channel();
+        let abort_handle = self.connection_pool.spawn(run_connection(
+            Arc::clone(&self.connector),
+            dc_id,
+            vec![rpc],
+            rpc_rx,
+            self.updates_tx.clone(),
+        ));
+        self.connections.push(ConnectionInfo {
+            dc_id,
+            rpc_tx,
+            abort_handle,
+        });
+    }
+}
+
+impl Connector {
+    /// Connects to a datacenter, and returns whether it's the home datacenter too.
+    async fn connect(&self, dc_id: i32) -> Result<(EncryptedSender, bool), InvocationError> {
         let dc_option = match self.session.dc_option(dc_id)? {
             Some(x) => x,
             None => return Err(InvocationError::InvalidDc),
@@ -398,24 +430,11 @@ impl SenderPoolRunner {
         let (sender, remote_config) = self.connect_sender(&dc_option).await?;
         self.save_connection(dc_option, sender.auth_key(), &remote_config.dc_options)
             .await?;
-
-        let (rpc_tx, rpc_rx) = mpsc::unbounded_channel();
-        let abort_handle = self.connection_pool.spawn(run_sender(
-            sender,
-            rpc_rx,
-            self.updates_tx.clone(),
-            dc_id == self.session.home_dc_id()?,
-        ));
-        self.connections.push(ConnectionInfo {
-            dc_id,
-            rpc_tx,
-            abort_handle,
-        });
-        Ok(self.connections.last().unwrap())
+        Ok((sender, dc_id == self.session.home_dc_id()?))
     }
 
     async fn connect_sender(
-        &mut self,
+        &self,
         dc_option: &DcOption,
     ) -> Result<(EncryptedSender, tl::types::Config), InvocationError> {
         let addresses = address_candidates(
@@ -485,36 +504,39 @@ impl SenderPoolRunner {
                 #[cfg(not(feature = "proxy"))]
                 let addr = || ServerAddr::Tcp { address };
 
-                let connect_result = if let Some(auth_key) = dc_option.auth_key {
-                    connect_with_auth(make_transport()?, addr(), auth_key)
-                        .await
-                        .map_err(InvocationError::Io)
-                } else {
-                    connect(make_transport()?, addr()).await
-                };
-
-                let mut sender = match connect_result {
-                    Ok(sender) => sender,
-                    Err(InvocationError::Io(io_err)) => {
-                        last_io_err = Some(io_err);
-                        continue;
-                    }
-                    Err(other) => return Err(other),
-                };
-
-                let enums::Config::Config(remote_config) =
-                    match sender.invoke(&init_connection).await {
-                        Ok(config) => config,
-                        Err(InvocationError::Transport(transport::Error::BadStatus {
-                            status: 404,
-                        })) => {
-                            sender = connect(make_transport()?, addr()).await?;
-                            sender.invoke(&init_connection).await?
+                let attempt = async {
+                    let mut sender = match dc_option.auth_key {
+                        Some(auth_key) => {
+                            connect_with_auth(make_transport()?, addr(), auth_key).await?
                         }
-                        Err(e) => return Err(e),
+                        None => connect(make_transport()?, addr()).await?,
                     };
 
-                return Ok((sender, remote_config));
+                    let enums::Config::Config(remote_config) =
+                        match sender.invoke(&init_connection).await {
+                            Ok(config) => config,
+                            Err(InvocationError::Transport(transport::Error::BadStatus {
+                                status: 404,
+                            })) => {
+                                sender = connect(make_transport()?, addr()).await?;
+                                sender.invoke(&init_connection).await?
+                            }
+                            Err(e) => return Err(e),
+                        };
+                    Ok((sender, remote_config))
+                };
+
+                let connect_timeout = self.connection_params.connect_timeout;
+                match timeout(connect_timeout, attempt).await {
+                    Ok(Err(InvocationError::Io(io_err))) => last_io_err = Some(io_err),
+                    Ok(result) => return result,
+                    Err(_) => {
+                        last_io_err = Some(std::io::Error::new(
+                            std::io::ErrorKind::TimedOut,
+                            "the datacenter took too long to answer",
+                        ));
+                    }
+                }
             }
 
             #[cfg(feature = "proxy")]
@@ -542,6 +564,7 @@ impl SenderPoolRunner {
         auth_key: [u8; 256],
         dc_options: &[tl::enums::DcOption],
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let _guard = self.save_lock.lock().await;
         dc_option.auth_key = Some(auth_key);
         self.session.set_dc_option(&dc_option).await?;
         self.update_dc_options(dc_options).await
@@ -593,12 +616,57 @@ impl SenderPoolRunner {
     }
 }
 
+/// Connects to a datacenter and runs the connection until it fails, or until the pool drops it.
+async fn run_connection(
+    connector: Arc<Connector>,
+    dc_id: i32,
+    mut queued: Vec<Rpc>,
+    mut rpc_rx: mpsc::UnboundedReceiver<Rpc>,
+    updates: mpsc::Sender<UpdatesLike>,
+) {
+    let mut connecting = pin!(connector.connect(dc_id));
+    let result = loop {
+        tokio::select! {
+            result = &mut connecting => break result,
+            rpc = rpc_rx.recv() => match rpc {
+                Some(rpc) => queued.push(rpc),
+                None => return,
+            },
+        }
+    };
+
+    match result {
+        Ok((mut sender, home_sender)) => {
+            for rpc in queued {
+                sender.enqueue_body(rpc.body, rpc.tx);
+            }
+            run_sender(sender, rpc_rx, updates, home_sender).await;
+        }
+        Err(error) => fail_requests(queued, rpc_rx, error).await,
+    }
+}
+
+/// Answers the requests of a connection that failed, including the ones still in its channel.
+async fn fail_requests(
+    mut queued: Vec<Rpc>,
+    mut rpc_rx: mpsc::UnboundedReceiver<Rpc>,
+    error: InvocationError,
+) {
+    rpc_rx.close();
+    while let Some(rpc) = rpc_rx.recv().await {
+        queued.push(rpc);
+    }
+    for rpc in queued {
+        let _ = rpc.tx.send(Err(error.duplicate()));
+    }
+}
+
 async fn run_sender(
     mut sender: EncryptedSender,
     mut rpc_rx: mpsc::UnboundedReceiver<Rpc>,
     updates: mpsc::Sender<UpdatesLike>,
     home_sender: bool,
-) -> Result<(), ReadError> {
+) {
     let mut dropped: usize = 0;
     let mut last_update_limit_warn = Instant::now();
     let mut updates_closed = false;
@@ -635,16 +703,16 @@ async fn run_sender(
                         }
                     }
                 },
-                Err(err) => {
+                Err(_) => {
                     if home_sender {
                         let _ = updates.try_send(UpdatesLike::ConnectionClosed);
                     }
-                    break Err(err)
+                    break;
                 },
             },
             rpc = rpc_rx.recv() => match rpc {
                 Some(rpc) => sender.enqueue_body(rpc.body, rpc.tx),
-                None => break Ok(()),
+                None => break,
             },
         }
     }
