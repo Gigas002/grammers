@@ -323,12 +323,10 @@ pub async fn ping_proxy(
                 let mut stream = TcpStream::connect(proxy_addr).await?;
                 let _ = stream.set_nodelay(true);
                 if !http_only {
-                    let authenticate = username.is_some() || password.is_some();
                     let req = http_connect::build_request(
                         &target,
-                        username.as_deref().unwrap_or(""),
-                        password.as_deref().unwrap_or(""),
-                        authenticate,
+                        username.as_deref(),
+                        password.as_deref(),
                     )?;
                     http_connect::handshake(&mut stream, &req).await?;
                 }

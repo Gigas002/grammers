@@ -20,20 +20,20 @@ fn percent_decode_handles_valid_and_invalid_sequences() {
 #[test]
 fn build_request_formats_unauthenticated_and_authenticated() {
     let v4 = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(149, 154, 167, 51), 443));
-    let req = build_request(&v4, "", "", false).unwrap();
+    let req = build_request(&v4, None, None).unwrap();
     assert_eq!(
         req,
         "CONNECT 149.154.167.51:443 HTTP/1.1\r\nHost: 149.154.167.51:443\r\n\r\n"
     );
 
-    let auth_req = build_request(&v4, "user", "pass", true).unwrap();
+    let auth_req = build_request(&v4, Some("user"), Some("pass")).unwrap();
     assert_eq!(
         auth_req,
         "CONNECT 149.154.167.51:443 HTTP/1.1\r\nHost: 149.154.167.51:443\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\n\r\n"
     );
 
     let v6 = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 443, 0, 0));
-    let v6_req = build_request(&v6, "", "", false).unwrap();
+    let v6_req = build_request(&v6, None, None).unwrap();
     assert!(v6_req.starts_with("CONNECT [::1]:443 HTTP/1.1\r\n"));
 }
 
@@ -42,19 +42,19 @@ fn build_request_rejects_invalid_credentials_and_scoped_ipv6() {
     let v4 = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 443));
 
     assert_eq!(
-        build_request(&v4, "bad:user", "pass", true)
+        build_request(&v4, Some("bad:user"), Some("pass"))
             .unwrap_err()
             .kind(),
         ErrorKind::InvalidInput
     );
     assert_eq!(
-        build_request(&v4, "user\r\n", "pass", true)
+        build_request(&v4, Some("user\r\n"), Some("pass"))
             .unwrap_err()
             .kind(),
         ErrorKind::InvalidInput
     );
     assert_eq!(
-        build_request(&v4, "user", "pa\0ss", true)
+        build_request(&v4, Some("user"), Some("pa\0ss"))
             .unwrap_err()
             .kind(),
         ErrorKind::InvalidInput
@@ -62,7 +62,7 @@ fn build_request_rejects_invalid_credentials_and_scoped_ipv6() {
 
     let scoped_v6 = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 443, 0, 2));
     assert_eq!(
-        build_request(&scoped_v6, "", "", false).unwrap_err().kind(),
+        build_request(&scoped_v6, None, None).unwrap_err().kind(),
         ErrorKind::InvalidInput
     );
 }

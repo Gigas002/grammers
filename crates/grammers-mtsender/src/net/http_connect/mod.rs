@@ -59,16 +59,14 @@ pub(crate) fn percent_decode(input: &str) -> io::Result<String> {
 
 pub(crate) fn build_request(
     addr: &SocketAddr,
-    username: &str,
-    password: &str,
-    authenticate: bool,
+    username: Option<&str>,
+    password: Option<&str>,
 ) -> io::Result<String> {
+    let authenticate = username.is_some() || password.is_some();
+    let user = username.unwrap_or_default();
+    let pass = password.unwrap_or_default();
     if authenticate
-        && (username.contains(':')
-            || username
-                .chars()
-                .chain(password.chars())
-                .any(char::is_control))
+        && (user.contains(':') || user.chars().chain(pass.chars()).any(char::is_control))
     {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
@@ -85,7 +83,7 @@ pub(crate) fn build_request(
     let mut req = format!("CONNECT {addr} HTTP/1.1\r\nHost: {addr}\r\n");
     if authenticate {
         req.push_str("Proxy-Authorization: Basic ");
-        STANDARD.encode_string(format!("{username}:{password}"), &mut req);
+        STANDARD.encode_string(format!("{user}:{pass}"), &mut req);
         req.push_str("\r\n");
     }
     req.push_str("\r\n");

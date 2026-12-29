@@ -91,13 +91,9 @@ impl NetStream {
                 let mut stream = TcpStream::connect(proxy_addr).await?;
                 let _ = stream.set_nodelay(true);
                 if !http_only {
-                    let authenticate = !username.is_empty() || proxy.password().is_some();
-                    let request = super::http_connect::build_request(
-                        addr,
-                        &username,
-                        &password,
-                        authenticate,
-                    )?;
+                    let user = (!username.is_empty()).then_some(username.as_str());
+                    let pass = proxy.password().map(|_| password.as_str());
+                    let request = super::http_connect::build_request(addr, user, pass)?;
                     super::http_connect::handshake(&mut stream, &request).await?;
                 }
                 Ok(NetStream::Tcp(stream))
