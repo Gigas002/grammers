@@ -9,7 +9,7 @@
 //! Tests of the methods in the files of this module, against a server in the same machine.
 
 use grammers_session::types::{PeerId, PeerRef};
-use grammers_tl_types::{self as tl, Deserializable};
+use grammers_tl_types::{self as tl, Deserializable, Serializable};
 
 use crate::test_server::{self, message, messages_slice};
 
@@ -96,4 +96,53 @@ async fn refetch_updates_the_message() {
     // Once it's deleted, the last contents are kept.
     assert!(message.refetch().await.is_err());
     assert_eq!(message.text(), "new");
+}
+
+#[tokio::test]
+async fn forward_messages_maps_each_message() {
+    let client = test_server::client(|_, request| {
+        let request = tl::functions::messages::ForwardMessages::from_boxed_bytes(request).unwrap();
+        // The first one was deleted, so it's not forwarded.
+        let updates: tl::enums::Updates = tl::types::Updates {
+            updates: vec![
+                tl::types::UpdateMessageId {
+                    id: 72,
+                    random_id: request.random_id[1],
+                }
+                .into(),
+                tl::types::UpdateNewMessage {
+                    message: message(72, PeerId::chat_unchecked(CHAT), 1, "second"),
+                    pts: 1,
+                    pts_count: 1,
+                }
+                .into(),
+            ],
+            users: vec![],
+            chats: vec![],
+            date: 1,
+            seq: 0,
+        }
+        .into();
+        Ok(updates.to_bytes())
+    })
+    .await;
+
+    let messages = client
+        .forward_messages(chat(), &[1, 2], chat())
+        .await
+        .unwrap();
+
+    let ids = messages
+        .into_iter()
+        .map(|message| message.map(|message| message.id()));
+    assert_eq!(ids.collect::<Vec<_>>(), [None, Some(72)]);
+}
+
+#[tokio::test]
+async fn unexpected_responses_have_no_messages() {
+    let client = test_server::client(|_, _| Ok(tl::enums::Updates::TooLong.to_bytes())).await;
+
+    let messages = client.forward_messages(chat(), &[1], chat()).await.unwrap();
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].is_none());
 }

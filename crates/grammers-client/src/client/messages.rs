@@ -27,65 +27,52 @@ async fn map_random_ids_to_messages(
     random_ids: &[i64],
     updates: tl::enums::Updates,
 ) -> Result<Vec<Option<Message>>, Box<dyn std::error::Error + Send + Sync>> {
-    match updates {
-        tl::enums::Updates::Updates(tl::types::Updates {
-            updates,
-            users,
-            chats,
-            date: _,
-            seq: _,
-        }) => {
-            let peers = client.build_peer_map(users, chats).await;
-
-            let rnd_to_id = updates
-                .iter()
-                .filter_map(|update| match update {
-                    tl::enums::Update::MessageId(u) => Some((u.random_id, u.id)),
-                    _ => None,
-                })
-                .collect::<HashMap<_, _>>();
-
-            // TODO ideally this would use the same UpdateIter mechanism to make sure we don't
-            //      accidentally miss variants
-            let mut id_to_msg = updates
-                .into_iter()
-                .filter_map(|update| match update {
-                    tl::enums::Update::NewMessage(tl::types::UpdateNewMessage {
-                        message, ..
-                    }) => Some(message),
-                    tl::enums::Update::NewChannelMessage(tl::types::UpdateNewChannelMessage {
-                        message,
-                        ..
-                    }) => Some(message),
-                    tl::enums::Update::NewScheduledMessage(
-                        tl::types::UpdateNewScheduledMessage { message, .. },
-                    ) => Some(message),
-                    _ => None,
-                })
-                .map(|message| Message::from_raw(client, message, Some(fetched_in), peers.handle()))
-                .map(|message| (message.id(), message))
-                .collect::<HashMap<_, _>>();
-
-            Ok(random_ids
-                .iter()
-                .map(|rnd| {
-                    rnd_to_id
-                        .get(rnd)
-                        .and_then(|id| id_to_msg.remove(id))
-                        .or_else(|| {
-                            if id_to_msg.len() == 1 {
-                                // If there's no random_id to map from, in the common case a single message
-                                // should've been produced regardless, so try to recover by returning that.
-                                id_to_msg.drain().next().map(|(_, m)| m)
-                            } else {
-                                None
-                            }
-                        })
-                })
-                .collect())
+    let (updates, users, chats) = match updates {
+        tl::enums::Updates::Updates(u) => (u.updates, u.users, u.chats),
+        tl::enums::Updates::Combined(u) => (u.updates, u.users, u.chats),
+        tl::enums::Updates::UpdateShort(u) => (vec![u.update], Vec::new(), Vec::new()),
+        updates => {
+            warn!(?updates, "the response has no messages");
+            return Ok(random_ids.iter().map(|_| None).collect());
         }
-        _ => panic!("API returned something other than Updates so messages can't be mapped"),
+    };
+    let peers = client.build_peer_map(users, chats).await;
+
+    let rnd_to_id = updates
+        .iter()
+        .filter_map(|update| match update {
+            tl::enums::Update::MessageId(u) => Some((u.random_id, u.id)),
+            _ => None,
+        })
+        .collect::<HashMap<_, _>>();
+
+    // TODO ideally this would use the same UpdateIter mechanism to make sure we don't
+    //      accidentally miss variants
+    let mut id_to_msg = updates
+        .into_iter()
+        .filter_map(|update| match update {
+            tl::enums::Update::NewMessage(u) => Some(u.message),
+            tl::enums::Update::NewChannelMessage(u) => Some(u.message),
+            tl::enums::Update::NewScheduledMessage(u) => Some(u.message),
+            _ => None,
+        })
+        .map(|message| Message::from_raw(client, message, Some(fetched_in), peers.handle()))
+        .map(|message| (message.id(), message))
+        .collect::<HashMap<_, _>>();
+
+    // If there's no random_id to map from, in the common case a single message should've been
+    // produced regardless, so try to recover by returning that. Not if there should have been
+    // more of them, as there would be no way to know which one it is.
+    if let ([rnd], 1) = (random_ids, id_to_msg.len())
+        && !rnd_to_id.contains_key(rnd)
+    {
+        return Ok(vec![id_to_msg.into_values().next()]);
     }
+
+    Ok(random_ids
+        .iter()
+        .map(|rnd| rnd_to_id.get(rnd).and_then(|id| id_to_msg.remove(id)))
+        .collect())
 }
 
 pub(crate) async fn parse_mention_entities(
