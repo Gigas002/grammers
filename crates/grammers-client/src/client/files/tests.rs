@@ -196,9 +196,25 @@ fn file_contents(size: usize) -> Vec<u8> {
     (0..size as u32 / 4).flat_map(u32::to_le_bytes).collect()
 }
 
-/// Answers a request to get a part of a file.
+/// Answers a request to get a part of a file, with the same limits as Telegram.
 fn file_part(contents: &[u8], request: &[u8]) -> Answer {
     let request = tl::functions::upload::GetFile::from_boxed_bytes(request).unwrap();
+    let (offset, limit) = (request.offset, i64::from(request.limit));
+    let (unit, max) = if request.precise {
+        (1024, 1024 * 1024)
+    } else {
+        (4096, 512 * 1024)
+    };
+    if offset % unit != 0 {
+        return Err((400, "OFFSET_INVALID"));
+    }
+    if limit % unit != 0
+        || !(1..=max).contains(&limit)
+        || (!request.precise && (1024 * 1024) % limit != 0)
+        || offset / (1024 * 1024) != (offset + limit - 1) / (1024 * 1024)
+    {
+        return Err((400, "LIMIT_INVALID"));
+    }
     let start = (request.offset as usize).min(contents.len());
     let end = (start + request.limit as usize).min(contents.len());
     let file: tl::enums::upload::File = tl::types::upload::File {
@@ -326,4 +342,83 @@ async fn download_fails_if_the_account_is_not_authorized() {
         requests.iter().filter(|(_, name)| *name == "get").count(),
         3
     );
+}
+
+#[tokio::test]
+async fn download_chunks_of_any_size_are_accepted() {
+    let contents = file_contents(MAX_CHUNK_SIZE as usize * 4 + 1000);
+    let file = contents.clone();
+    let client = test_server::client(move |_, request| file_part(&file, request)).await;
+
+    for chunk_size in [512, 256, 300, 132].map(|kib| kib * 1024) {
+        let mut download = client
+            .iter_download(&TestFile::default())
+            .chunk_size(chunk_size)
+            .skip_chunks(1);
+        let mut downloaded = Vec::new();
+        while let Some(chunk) = download.next().await.unwrap() {
+            assert!(chunk.len() <= chunk_size as usize);
+            downloaded.extend(chunk);
+        }
+        assert!(
+            downloaded == contents[chunk_size as usize..],
+            "got {} bytes in chunks of {chunk_size}",
+            downloaded.len()
+        );
+    }
+}
+
+#[cfg(feature = "transfers")]
+#[tokio::test]
+async fn download_ranges_only_request_what_they_need() {
+    let contents = file_contents(MAX_CHUNK_SIZE as usize * 4 + 1000);
+    let file = contents.clone();
+    let requested = Arc::new(AtomicU64::new(0));
+    let counter = Arc::clone(&requested);
+    let client = test_server::client(move |_, request| {
+        let answer = file_part(&file, request);
+        if let Ok(answer) = &answer {
+            counter.fetch_add(answer.len() as u64, Ordering::Relaxed);
+        }
+        answer
+    })
+    .await;
+    let download = |range: std::ops::Range<usize>| {
+        client
+            .iter_download(&TestFile::default())
+            .byte_range(range.start as i64, range.end as i64)
+            .unwrap()
+    };
+
+    for range in [
+        5000..5010,
+        4096..8192,
+        // More than a block, without starting at one.
+        4097..contents.len() - 1,
+        // Past the end of the file.
+        contents.len() - 10..contents.len(),
+    ] {
+        let mut download = download(range.clone());
+        let mut downloaded = Vec::new();
+        requested.store(0, Ordering::Relaxed);
+        while let Some(chunk) = download.next().await.unwrap() {
+            downloaded.extend(chunk);
+        }
+        assert!(downloaded == contents[range.clone()], "wrong {range:?}");
+        let requested = requested.load(Ordering::Relaxed) as usize;
+        assert!(
+            requested < range.len() + 2 * MIN_CHUNK_SIZE as usize,
+            "requested {requested} bytes for {range:?}"
+        );
+    }
+
+    let mut download = client
+        .iter_download(&TestFile::default())
+        .from_offset(4096)
+        .unwrap();
+    let mut downloaded = Vec::new();
+    while let Some(chunk) = download.next().await.unwrap() {
+        downloaded.extend(chunk);
+    }
+    assert!(downloaded == contents[4096..]);
 }

@@ -34,6 +34,8 @@ use crate::utils::generate_random_id;
 
 pub const MIN_CHUNK_SIZE: i32 = 4 * 1024;
 pub const MAX_CHUNK_SIZE: i32 = 512 * 1024;
+/// A request to download can't cross a multiple of this size.
+const DOWNLOAD_BLOCK_SIZE: i64 = 1024 * 1024;
 const BIG_FILE_SIZE: usize = 10 * 1024 * 1024;
 const WORKER_COUNT: usize = 4;
 
@@ -415,6 +417,18 @@ impl DownloadIter {
             }
         };
 
+        let chunk_size = i64::from(request.limit);
+        let limit = chunk_size.min(DOWNLOAD_BLOCK_SIZE - request.offset % DOWNLOAD_BLOCK_SIZE);
+        #[cfg(feature = "transfers")]
+        let limit = self.range_end.map_or(limit, |range_end| {
+            // Nothing past the end of the range is needed.
+            let remaining = (range_end - request.offset) as u64;
+            limit.min(remaining.next_multiple_of(MIN_CHUNK_SIZE as u64) as i64)
+        });
+        request.limit = limit as i32;
+        // Without it, only divisors of the block size are allowed.
+        request.precise |= DOWNLOAD_BLOCK_SIZE % limit != 0 || request.offset % limit != 0;
+
         let mut dc = self
             .dc_id
             .map_or_else(|| self.client.0.session.home_dc_id(), Ok)?;
@@ -454,7 +468,8 @@ impl DownloadIter {
         let bytes = Some(bytes).filter(|bytes| !bytes.is_empty());
 
         self.done |= done;
-        request.offset += i64::from(request.limit);
+        request.offset += limit;
+        request.limit = chunk_size as i32;
         self.variant = DownloadIterVariant::Request(request);
         Ok(bytes)
     }
