@@ -8,7 +8,7 @@
 - **2026-12-25 — `rusqlite` default storage (system `libsqlite3`) + optional `turso`**:
   - Replaces `libsql` in `grammers-session` with `rusqlite` (default `sqlite-storage`, linked to system `libsqlite3`) and optional `turso-storage` (`turso`, `default-features = false`), sharing one storage test suite.
 - **2026-12-25 — Optional client/sender/TL metadata crates & CDN error handling**:
-  - Makes `os_info`, `locate-locale`, `mime_guess`, and `grammers-tl-types` heavy defaults optional; returns typed `InvocationError` / `io::Error` instead of panicking on `File::CdnRedirect`; adds HTTP CONNECT and MTProto (`dd`/`ee`) proxy support in `grammers-mtsender`.
+  - Makes `os_info`, `locate-locale`, `mime_guess`, and `grammers-tl-types` heavy defaults optional; returns typed `InvocationError` / `io::Error` instead of panicking on `File::CdnRedirect`; adds HTTP CONNECT and MTProto proxy support in `grammers-mtsender`, the latter with 16-byte and `dd` secrets (`ee` ones, which imitate TLS, are rejected).
 - **2026-12-28 — Opt-in ChaCha20-Poly1305 AEAD in `grammers-crypto` (`aead`) and `grammers-session` (`encrypted-storage`)**:
   - Adds `chacha20poly1305 0.11` (RustCrypto, MIT/Apache-2.0, `#![forbid(unsafe_code)]`) behind an opt-in `aead` feature in `grammers-crypto` and wires it into `grammers-session` behind `encrypted-storage` so both `SqliteSession` (`rusqlite`) and `TursoSession` (`turso`) share pure-Rust application-level encryption without C SQLCipher dependencies, and downstream clients (`tgrs`) can reuse `grammers_crypto::aead` with custom domain-separated `EnvelopeFormat` headers.
 - **2026-12-29 — Opt-in M2 transport, scheduler, CDN, transfer, and desktop-update features (`scheduler`, `cdn`, `transfers`, `desktop-updates`)**:

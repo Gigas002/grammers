@@ -92,7 +92,8 @@
 //! ## Default feature flags
 //!
 //! The following features are turned on by default:
-//! - `fs`: Enables `tokio/fs` feature.
+//! - `fs`: Enables the methods that read or write files, with the `tokio/fs` feature.
+//! - `mime-guess`: Enables guessing the MIME type of uploaded files from their name.
 //!
 //! ## Optional feature flags
 //! - `entities`: Enables typed Layer 238 message entity codec, safe UTF-16/UTF-8 conversion, and Telegram-flavor Markdown parsing.
