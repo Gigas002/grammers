@@ -147,27 +147,28 @@ documentation of its feature.
 
 ### 2. Complete what exists
 
-- [ ] 2.1 Sign in with a code that was sent by email; test: `sign_in` sends it as such when
+- [x] 2.1 Sign in with a code that was sent by email; test: `sign_in` sends it as such when
   Telegram said that it was; done when accounts with a login email can sign in.
-- [ ] 2.2 `ReplyTo`, with quotes, other chats and stories; test: request of each kind.
-- [ ] 2.3 Topics, sending as a channel, effects and protected content in `InputMessage` and in
+- [x] 2.2 `ReplyTo`, with quotes, other chats and stories; test: request of each kind.
+- [x] 2.3 Topics, sending as a channel, effects and protected content in `InputMessage` and in
   albums; test: requests.
-- [ ] 2.4 `ForwardOptions`: without sender or captions, silent, scheduled, in a topic; test:
+- [x] 2.4 `ForwardOptions`: without sender or captions, silent, scheduled, in a topic; test:
   requests, and that the messages are still returned in their place.
-- [ ] 2.5 Options for deleting messages only for oneself, and for pinning with a notification or
+- [x] 2.5 Options for deleting messages only for oneself, and for pinning with a notification or
   only on one side; test: requests.
-- [ ] 2.6 Sounds in `NotifySettings` (breaking: new field), and the list of saved sounds; test:
+- [x] 2.6 Sounds in `NotifySettings` (breaking: new field), and the list of saved sounds; test:
   settings that are read and saved again don't change.
-- [ ] 2.7 Escape what looks like formatting in the Markdown that's generated; test: texts parsed
+- [x] 2.7 Escape what looks like formatting in the Markdown that's generated; test: texts parsed
   again are the same, for random texts and entities.
-- [ ] 2.8 `Client::download_media` and its simultaneous parts also use the CDN; test: file from the
+- [x] 2.8 `Client::download_media` and its simultaneous parts also use the CDN; test: file from the
   CDN with 4 parts at once.
-- [ ] 2.9 Several connections for downloads and uploads, as many as TDLib; measure: 128 MiB from a
+- [x] 2.9 Several connections for downloads and uploads, as many as TDLib; measure: 128 MiB from a
   server in the same process that waits before each answer; done when it's faster, or dropped with
   the numbers in DECISIONS.md.
-- [ ] 2.10 MTProto proxies that imitate TLS (secrets that start with `ee`); test: a server in the
+- [x] 2.10 MTProto proxies that imitate TLS (secrets that start with `ee`); test: a server in the
   same process that checks the first message and answers.
-- [ ] 2.11 Find where a quote is in a text; test: cases of TDLib.
+- [x] 2.11 Find where a quote is in a text; test: the same results as the algorithm of TDLib, which has no
+  tests for it.
 
 ### 3. Secret chats
 
@@ -388,3 +389,16 @@ With real accounts, only the user can try it: tests never contact Telegram.
 - [x] 1.5 Argon2id (`53f4c41`, `2b27994`): the session is version 3. Opening an encrypted one takes
   about 90 ms instead of 3 ms, and 2 s without optimizations.
 - [x] 1.6 the list, in the commit of this plan.
+- [x] 2.1 email codes (`b332276`, `e5d93a6`): also adding the email that Telegram asks for, breaking.
+- [x] 2.2 `ReplyTo` (`5955216`).
+- [x] 2.3 `SendOptions`, for messages (`a69de54`), albums (`1fdc8c7`) and inline results (`479e38e`).
+- [x] 2.4 `ForwardOptions` (`1f5c211`).
+- [x] 2.5 deleting and pinning (`eeaa355`): deleting only for oneself is an error where Telegram would
+  do it for everyone.
+- [x] 2.6 sounds (`95a06a7`), breaking.
+- [x] 2.7 Markdown (`595ce16`, `8462c83`): only what needs it is escaped.
+- [x] 2.8 media from the CDN (`0df91c3`).
+- [x] 2.9 connections for files (`c407d61`): faster, with the numbers in DECISIONS.md.
+- [x] 2.10 proxies that imitate TLS (`0c6314a`, `c68692c`), and changing the proxies while connected
+  (`b70b499`), which TDLib could do too.
+- [x] 2.11 `find_quote` (`fbdd12c`).
