@@ -556,6 +556,22 @@ impl GlobalSearchIter {
 
 /// Method implementations related to sending, modifying or getting messages.
 impl Client {
+    /// Gives [`PeerId::self_user`] its real identifier, needed to know which messages are there.
+    ///
+    /// Other peers are returned as they are.
+    async fn resolve_self(&self, peer: PeerRef) -> Result<PeerRef, InvocationError> {
+        if peer.id.bare_id().is_some() {
+            return Ok(peer);
+        }
+        self.0
+            .session
+            .peer_ref(peer.id)
+            .await?
+            .ok_or(InvocationError::Dropped(
+                "the session has no logged-in user",
+            ))
+    }
+
     /// Sends a message to the desired peer.
     ///
     /// This method can also be used to send media such as photos, videos, documents, polls, etc.
@@ -644,16 +660,11 @@ impl Client {
 
         Ok(match updates {
             tl::enums::Updates::UpdateShortSentMessage(updates) => {
-                let peer = if peer.id.bare_id().is_none() {
-                    // from_raw_short_updates needs the peer ID
-                    self.0.session.peer_ref(peer.id).await?.unwrap()
-                } else {
-                    peer
-                };
-
+                let peer = self.resolve_self(peer).await?;
                 Message::from_raw_short_updates(self, updates, message, peer)
             }
             updates => {
+                let peer = self.resolve_self(peer).await?;
                 let updates_debug = if enabled!(Level::WARN) {
                     Some(updates.clone())
                 } else {
@@ -1159,7 +1170,7 @@ impl Client {
         peer: C,
         message_ids: &[i32],
     ) -> Result<Vec<Option<Message>>, InvocationError> {
-        let peer = peer.into();
+        let peer = self.resolve_self(peer.into()).await?;
         let id = message_ids
             .iter()
             .map(|&id| tl::enums::InputMessage::Id(tl::types::InputMessageId { id }))
@@ -1207,7 +1218,7 @@ impl Client {
         &self,
         peer: C,
     ) -> Result<Option<Message>, InvocationError> {
-        let peer = peer.into();
+        let peer = self.resolve_self(peer.into()).await?;
         // TODO return types::Message and print its text in the example
         let id = vec![tl::enums::InputMessage::Pinned];
 

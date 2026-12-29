@@ -11,7 +11,7 @@
 use grammers_session::types::{PeerId, PeerRef};
 use grammers_tl_types::{self as tl, Deserializable, Serializable};
 
-use crate::test_server::{self, message, messages_slice};
+use crate::test_server::{self, SELF_ID, message, messages_slice};
 
 const CHAT: i64 = 10;
 
@@ -145,4 +145,37 @@ async fn unexpected_responses_have_no_messages() {
     let messages = client.forward_messages(chat(), &[1], chat()).await.unwrap();
     assert_eq!(messages.len(), 1);
     assert!(messages[0].is_none());
+}
+
+#[tokio::test]
+async fn messages_with_yourself_can_be_found() {
+    let myself = PeerId::user_unchecked(SELF_ID);
+    let client = test_server::client(move |_, request| {
+        if tl::functions::messages::SendMessage::from_boxed_bytes(request).is_ok() {
+            let updates: tl::enums::Updates = tl::types::UpdateShortSentMessage {
+                out: true,
+                id: 5,
+                pts: 1,
+                pts_count: 1,
+                date: 1,
+                media: None,
+                entities: None,
+                ttl_period: None,
+            }
+            .into();
+            Ok(updates.to_bytes())
+        } else {
+            messages_slice(vec![message(5, myself, 1, "note")])
+        }
+    })
+    .await;
+    let peer = PeerId::self_user().to_ambient_ref();
+
+    let sent = client.send_message(peer, "note").await.unwrap();
+    assert_eq!(sent.peer_id(), myself);
+
+    let found = client.get_messages_by_id(peer, &[5]).await.unwrap();
+    assert_eq!(found[0].as_ref().unwrap().text(), "note");
+    let pinned = client.get_pinned_message(peer).await.unwrap();
+    assert_eq!(pinned.unwrap().text(), "note");
 }
