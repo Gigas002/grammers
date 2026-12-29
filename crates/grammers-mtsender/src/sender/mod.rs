@@ -399,8 +399,14 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     fn process_result(&mut self, result: mtp::RpcResult) {
         if let Some(req) = self.pop_request(result.msg_id) {
             let x = result.body;
-            assert!(x.len() >= 4);
-            let res_id = u32::from_le_bytes([x[0], x[1], x[2], x[3]]);
+            let res_id = match u32::from_bytes(&x) {
+                Ok(id) => id,
+                Err(e) => {
+                    warn!(request = ?result.msg_id, "got a result without constructor");
+                    drop(req.result.send(Err(e.into())));
+                    return;
+                }
+            };
             debug!(
                 res_id = format_args!("{:x}", res_id),
                 res_name = tl::name_for_id(res_id),
@@ -437,16 +443,9 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     fn process_bad_message(&mut self, bad_msg: mtp::BadMessage) {
         for i in (0..self.requests.len()).rev() {
             match &self.requests[i].state {
-                RequestState::Serialized(pair)
-                    if pair.msg_id == bad_msg.msg_id || pair.container_msg_id == bad_msg.msg_id =>
-                {
-                    panic!(
-                        "bad msg for unsent request {:?}: {}",
-                        bad_msg.msg_id,
-                        bad_msg.description()
-                    );
-                }
-                RequestState::Sent(pair)
+                // The server should not know about requests that were only serialized,
+                // but what it answers must not cause a panic.
+                RequestState::Serialized(pair) | RequestState::Sent(pair)
                     if pair.msg_id == bad_msg.msg_id || pair.container_msg_id == bad_msg.msg_id =>
                 {
                     // TODO add a test to make sure we resend the request
@@ -507,10 +506,9 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     fn pop_request(&mut self, msg_id: MsgId) -> Option<Request> {
         for i in 0..self.requests.len() {
             match &self.requests[i].state {
-                RequestState::Serialized(pair) if pair.msg_id == msg_id => {
-                    panic!("got response {msg_id:?} for unsent request {pair:?}");
-                }
-                RequestState::Sent(pair) if pair.msg_id == msg_id => {
+                RequestState::Serialized(pair) | RequestState::Sent(pair)
+                    if pair.msg_id == msg_id =>
+                {
                     return Some(self.requests.swap_remove(i));
                 }
                 _ => {}
@@ -574,3 +572,6 @@ pub async fn connect_with_auth<T: Transport>(
 ) -> Result<Sender<T, mtp::Encrypted>, io::Error> {
     Sender::connect(transport, mtp::Encrypted::build().finish(auth_key), addr).await
 }
+
+#[cfg(test)]
+mod tests;

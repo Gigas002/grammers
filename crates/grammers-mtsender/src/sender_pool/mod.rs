@@ -152,6 +152,11 @@ impl SenderPoolHandle {
         if body.len() > MAX_REQUEST_SIZE {
             return Err(InvocationError::Dropped("request body is too large"));
         }
+        if body.len() < 4 || !body.len().is_multiple_of(4) {
+            return Err(InvocationError::Dropped(
+                "request body is not a serialized request",
+            ));
+        }
 
         let (tx, rx) = oneshot::channel();
         self.0

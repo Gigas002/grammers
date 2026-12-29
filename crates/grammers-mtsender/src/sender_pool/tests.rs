@@ -134,3 +134,17 @@ async fn new_address_of_the_connected_datacenter_is_kept() {
     assert_eq!(saved.ipv4.to_string(), "10.0.0.2:443");
     assert_eq!(saved.auth_key, Some([0x11; 256]));
 }
+
+// Only the maximum length was checked. Anything else that isn't a request panicked later, where
+// it stopped the whole pool.
+#[tokio::test]
+async fn invalid_request_bodies_are_errors() {
+    let pool = start_pool(session(&[(2, "127.0.0.1:1".parse().unwrap())]));
+    for len in [0, 2, 7] {
+        let result = pool.raw_invoke_in_dc(2, vec![0; len]).await;
+        assert!(
+            matches!(result, Err(InvocationError::Dropped(reason)) if reason.contains("body")),
+            "{result:?}"
+        );
+    }
+}
