@@ -978,3 +978,25 @@ fn turso_finishes_interrupted_migrations() {
         result.unwrap();
     }
 }
+
+#[cfg(feature = "sqlite-storage")]
+#[test]
+fn sqlite_rejects_newer_versions() {
+    let result: Result<(), SqliteSessionError> =
+        open_with_version!(SqliteSession, set_sqlite_version, 99);
+    assert!(matches!(
+        result,
+        Err(SqliteSessionError::UnsupportedVersion(99))
+    ));
+}
+
+#[cfg(feature = "turso-storage")]
+#[test]
+fn turso_rejects_newer_versions() {
+    let result: Result<(), TursoSessionError> =
+        open_with_version!(TursoSession, set_turso_version, 99);
+    assert!(matches!(
+        result,
+        Err(TursoSessionError::UnsupportedVersion(99))
+    ));
+}

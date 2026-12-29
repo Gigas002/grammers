@@ -66,6 +66,8 @@ pub enum SqliteSessionError {
     AddrParse(AddrParseError),
     Sql(rusqlite::Error),
     InvalidAuthKeyLength(usize),
+    /// The session was created by a newer version of the library.
+    UnsupportedVersion(i64),
     #[cfg(feature = "encrypted-storage")]
     Crypto(AeadError),
 }
@@ -81,6 +83,10 @@ impl fmt::Display for SqliteSessionError {
             SqliteSessionError::InvalidAuthKeyLength(actual) => {
                 write!(f, "invalid auth_key length: expected 256, got {actual}")
             }
+            SqliteSessionError::UnsupportedVersion(version) => write!(
+                f,
+                "session has version {version}, but only up to {VERSION} is supported"
+            ),
             #[cfg(feature = "encrypted-storage")]
             SqliteSessionError::Crypto(err) => write!(f, "session encryption error: {err}"),
         }
@@ -131,6 +137,9 @@ impl Database {
             .query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if user_version == VERSION {
             return Ok(());
+        }
+        if user_version > VERSION {
+            return Err(SqliteSessionError::UnsupportedVersion(user_version));
         }
 
         if user_version == 0 {

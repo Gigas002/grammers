@@ -70,6 +70,8 @@ pub enum TursoSessionError {
     Sql(turso::Error),
     InvalidPath,
     InvalidAuthKeyLength(usize),
+    /// The session was created by a newer version of the library.
+    UnsupportedVersion(i64),
     UnexpectedColumnType(&'static str),
     #[cfg(feature = "encrypted-storage")]
     Crypto(AeadError),
@@ -87,6 +89,10 @@ impl fmt::Display for TursoSessionError {
             TursoSessionError::InvalidAuthKeyLength(actual) => {
                 write!(f, "invalid auth_key length: expected 256, got {actual}")
             }
+            TursoSessionError::UnsupportedVersion(version) => write!(
+                f,
+                "session has version {version}, but only up to {VERSION} is supported"
+            ),
             TursoSessionError::UnexpectedColumnType(expected) => {
                 write!(f, "unexpected column type: expected {expected}")
             }
@@ -166,6 +172,9 @@ impl TursoDb {
         }
         if user_version == VERSION {
             return Ok(());
+        }
+        if user_version > VERSION {
+            return Err(TursoSessionError::UnsupportedVersion(user_version));
         }
         if user_version == 0 {
             self.conn.execute("BEGIN IMMEDIATE", ()).await?;
