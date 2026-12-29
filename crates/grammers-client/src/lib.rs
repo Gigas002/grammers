@@ -107,6 +107,7 @@
 //! - `folders`: Enables chat folders, shareable folder links (`chatlists.*`), archived, pinned and unread chats, and Saved Messages sub-dialogs.
 //! - `topics`: Enables forum topics CRUD and pagination, and the messages of topics, threads and comments.
 //! - `drafts`: Enables saving, reading and removing drafts, the messages that aren't sent yet.
+//! - `message-links`: Enables links to messages, and the HTML code to show them in a website.
 //! - `contacts`: Enables contacts listing, add/delete, phone-book import, and blocking people.
 //! - `scheduling`: Enables scheduled message listing, immediate send, and deletion.
 //! - `polls`: Enables polls, quizzes, voting, and Layer 238 collaborative to-do lists.

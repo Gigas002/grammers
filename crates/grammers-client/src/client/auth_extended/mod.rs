@@ -19,6 +19,7 @@ use grammers_tl_types as tl;
 use super::Client;
 use super::auth::{LoginToken, PasswordToken, SignInError};
 use crate::peer::User;
+use crate::utils::encode_base64url;
 
 const QR_URL_PREFIX: &str = "tg://login?token=";
 
@@ -360,28 +361,6 @@ impl Client {
             },
         }
     }
-}
-
-const B64URL_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-
-pub(crate) fn encode_base64url(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-
-        out.push(B64URL_TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(B64URL_TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(B64URL_TABLE[((triple >> 6) & 0x3f) as usize] as char);
-        }
-        if chunk.len() > 2 {
-            out.push(B64URL_TABLE[(triple & 0x3f) as usize] as char);
-        }
-    }
-    out
 }
 
 pub(crate) fn decode_base64url(input: &str) -> Option<Vec<u8>> {

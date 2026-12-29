@@ -187,7 +187,7 @@ stay there.
   same message.
 - [x] 2a.5 Messages of a topic or a thread (→ 6.7), in feature `topics`; test: pages in both
   orders.
-- [ ] 2a.6 Links to messages (→ 6.4), in feature `message-links`; test: every kind of link that
+- [x] 2a.6 Links to messages (→ 6.4), in feature `message-links`; test: every kind of link that
   TDLib makes.
 - [ ] 2a.7 Reactions that can be added to a message (→ 6.6), in feature `reactions`; test: each
   rule of TDLib.

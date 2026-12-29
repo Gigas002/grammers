@@ -33,6 +33,8 @@ mod folders;
 #[cfg(feature = "inline-bots")]
 mod inline_bots;
 mod iter_buffer;
+#[cfg(feature = "message-links")]
+mod message_links;
 mod messages;
 mod net;
 #[cfg(feature = "passkeys")]
@@ -107,6 +109,8 @@ pub use folders::{
 #[cfg(feature = "inline-bots")]
 pub use inline_bots::{InlineResultKind, InlineSendOptions, classify_inline_result};
 pub use iter_buffer::IterBuffer;
+#[cfg(feature = "message-links")]
+pub use message_links::LinkOptions;
 pub use messages::{GlobalSearchIter, HistoryIter, MessageIter, SearchIter};
 #[cfg(feature = "passkeys")]
 pub use passkeys::{

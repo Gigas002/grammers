@@ -28,7 +28,7 @@ with Telegram's servers.
 | Contacts and users | 17 | | 15 | | 32 |
 | Lists of chats, folders and search | 15 | | 30 | | 45 |
 | Sending and editing messages | 21 | 1 | 10 | | 32 |
-| Reading messages | 23 | 2 | 41 | | 66 |
+| Reading messages | 25 | 2 | 39 | | 66 |
 | Text | 4 | | 1 | 10 | 15 |
 | Reactions, polls and checklists | 10 | | 15 | | 25 |
 | Topics | 10 | | 25 | | 35 |
@@ -47,7 +47,7 @@ with Telegram's servers.
 | Network and proxies | 7 | | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **267** | **11** | **829** | **40** | **1147** |
+| **All** | **269** | **11** | **827** | **40** | **1147** |
 
 ## What has no function
 
@@ -190,7 +190,8 @@ TDLib also does this without being asked, or behind an option:
 | `searchMessages` | Covered | `Client::search_all_messages` |
 | `searchSecretMessages`, `getSearchedForTags`, `removeSearchedForTag`, `clearSearchedForTags` | Missing → 4 | Search in what's stored |
 | `searchSavedMessages`, `searchCallMessages`, `searchOutgoingDocumentMessages`, `getPublicPostSearchLimits`, `searchPublicPosts`, `searchPublicMessagesByTag`, `deleteAllCallMessages`, `searchChatRecentLocationMessages`, `getChatSparseMessagePositions`, `getChatMessageCalendar`, `getChatMessageCounts`, `getChatMessagePosition` | Missing → 6 | |
-| `getMessageLink`, `getMessageEmbeddingCode`, `getMessageLinkInfo` | Missing → 6 | |
+| `getMessageLink`, `getMessageEmbeddingCode` | Covered | Links to messages, and code to show them in websites: `message_link`, `message_embed_code` (feature `message-links`) |
+| `getMessageLinkInfo` | Missing → 6 | |
 | `viewMessages` | Partly → 6 | `Client::mark_as_read` for the whole chat; views aren't counted |
 | `openChat`, `closeChat` | Missing → 6 | Channels that aren't joined only send updates while they're open |
 | `openMessageContent`, `listenToAudio`, `sendMessageViewMetrics` | Missing → 6 | |
