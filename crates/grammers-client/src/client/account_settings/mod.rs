@@ -17,8 +17,10 @@ use grammers_tl_types as tl;
 
 use super::Client;
 
+mod options;
 mod sounds;
 
+pub use options::SensitiveContent;
 pub use sounds::NotificationSound;
 
 /// Privacy setting key covering all Layer 238 `InputPrivacyKey` variants.

@@ -6,7 +6,8 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! Opt-in contacts management (`contacts.getContacts`, `addContact`, `deleteContacts`, `importContacts`).
+//! Opt-in contacts management (`contacts.getContacts`, `addContact`, `deleteContacts`, `importContacts`),
+//! and blocking people.
 
 #![cfg(feature = "contacts")]
 
@@ -15,6 +16,10 @@ use grammers_session::types::PeerRef;
 use grammers_tl_types as tl;
 
 use super::Client;
+
+mod blocked;
+
+pub use blocked::{BlockFromReplies, BlockList, BlockedIter, BlockedPeer};
 
 /// An entry in the user's Telegram contact list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -88,6 +88,17 @@ impl Dialog {
         }
     }
 
+    /// The message that was written in this chat, but not sent yet.
+    #[cfg(feature = "drafts")]
+    pub fn draft(&self) -> Option<crate::message::Draft> {
+        match &self.raw {
+            tl::enums::Dialog::Dialog(dialog) => {
+                crate::message::Draft::from_raw(dialog.draft.clone()?)
+            }
+            _ => None,
+        }
+    }
+
     /// The peer represented by this dialog.
     pub fn peer(&self) -> &Peer {
         &self.peer

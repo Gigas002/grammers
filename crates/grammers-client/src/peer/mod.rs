@@ -18,6 +18,10 @@ mod participant;
 pub use action::ActionSender;
 mod channel;
 mod community;
+#[cfg(feature = "profile")]
+mod full_chat;
+#[cfg(feature = "profile")]
+mod full_user;
 mod group;
 mod peer_map;
 mod permissions;
@@ -27,6 +31,10 @@ pub use channel::Channel;
 pub use chats::{AdminRightsBuilder, BannedRightsBuilder};
 pub use community::Community;
 pub use dialog::Dialog;
+#[cfg(feature = "profile")]
+pub use full_chat::FullChat;
+#[cfg(feature = "profile")]
+pub use full_user::{Birthday, FullUser};
 use grammers_mtsender::InvocationError;
 use grammers_session::types::{PeerAuth, PeerId, PeerInfo, PeerRef};
 use grammers_tl_types as tl;

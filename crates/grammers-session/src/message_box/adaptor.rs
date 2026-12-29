@@ -284,7 +284,7 @@ pub(super) fn adapt(updates: UpdatesLike) -> Result<tl::types::UpdatesCombined, 
                                     tl::types::MessageReplyHeader {
                                         reply_to_scheduled: false,
                                         forum_topic: false,
-                                        quote: i.quote_offset.is_some(),
+                                        quote: i.quote_text.is_some() || i.quote_rich.is_some(),
                                         reply_to_ephemeral: false,
                                         reply_to_msg_id: Some(i.reply_to_msg_id),
                                         reply_to_peer_id: i
@@ -297,9 +297,9 @@ pub(super) fn adapt(updates: UpdatesLike) -> Result<tl::types::UpdatesCombined, 
                                         quote_text: i.quote_text,
                                         quote_entities: i.quote_entities,
                                         quote_offset: i.quote_offset,
-                                        todo_item_id: None,
-                                        poll_option: None,
-                                        quote_rich: None,
+                                        todo_item_id: i.todo_item_id,
+                                        poll_option: i.poll_option,
+                                        quote_rich: i.quote_rich,
                                     },
                                 ))
                             }

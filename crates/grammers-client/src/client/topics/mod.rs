@@ -6,7 +6,8 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! Opt-in forum topics CRUD and pagination (`messages.getForumTopics`, `createForumTopic`, etc.).
+//! Opt-in forum topics CRUD and pagination (`messages.getForumTopics`, `createForumTopic`, etc.), and
+//! the messages in them.
 
 #![cfg(feature = "topics")]
 
@@ -17,7 +18,11 @@ use grammers_session::types::PeerRef;
 use grammers_tl_types as tl;
 
 use super::Client;
+
+mod thread;
+
 use crate::utils::generate_random_id;
+pub use thread::ThreadIter;
 
 /// Decoded metadata for a single forum topic.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,12 +226,11 @@ impl Client {
         peer: C,
         top_msg_id: i32,
     ) -> Result<(), InvocationError> {
-        self.invoke(&tl::functions::messages::DeleteTopicHistory {
+        self.invoke_for_all_messages(&tl::functions::messages::DeleteTopicHistory {
             peer: peer.into().into(),
             top_msg_id,
         })
         .await
-        .map(drop)
     }
 }
 

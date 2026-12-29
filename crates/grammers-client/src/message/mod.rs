@@ -12,6 +12,8 @@
 //! Keep in mind that **these fields are not part of the semantic versioning guarantees**.
 
 mod button;
+#[cfg(feature = "drafts")]
+mod draft;
 mod forward_options;
 mod input_message;
 mod input_rich_message;
@@ -25,6 +27,8 @@ mod reply_to;
 mod send_options;
 
 pub use button::{Button, Key};
+#[cfg(feature = "drafts")]
+pub use draft::Draft;
 pub use forward_options::ForwardOptions;
 pub use input_message::InputMessage;
 pub use input_rich_message::InputRichMessage;

@@ -20,14 +20,15 @@ use crate::peer::User;
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
 pub enum SignInError {
-    /// Sign-up with an official client is required.
+    /// There is no account with this phone number yet.
     ///
-    /// Third-party applications, such as those developed with *grammers*,
-    /// cannot be used to register new accounts. For more details, see this
+    /// These are the terms that have to be accepted to create it, if there are any. With the
+    /// `auth-extended` feature, `Client::sign_up` creates it. Telegram only lets official
+    /// applications do so, according to this
     /// [comment regarding third-party app sign-ups](https://bugs.telegram.org/c/25410/1):
     /// > \[…] if a user doesn’t have a Telegram account yet,
     /// > they will need to create one first using an official mobile Telegram app.
-    SignUpRequired,
+    SignUpRequired(Option<tl::types::help::TermsOfService>),
     /// The account has 2FA enabled, and the password is required.
     PasswordRequired(PasswordToken),
     /// The code used to complete login was not valid.
@@ -42,7 +43,7 @@ impl fmt::Display for SignInError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use SignInError::*;
         match self {
-            SignUpRequired => write!(f, "sign in error: sign up with official client required"),
+            SignUpRequired(_terms) => write!(f, "sign in error: there is no account yet"),
             PasswordRequired(_password) => write!(f, "2fa password required"),
             InvalidCode => write!(f, "sign in error: invalid code"),
             InvalidPassword(_password) => write!(f, "invalid password"),
@@ -52,6 +53,13 @@ impl fmt::Display for SignInError {
 }
 
 impl std::error::Error for SignInError {}
+
+impl SignInError {
+    pub(crate) fn sign_up(required: tl::types::auth::AuthorizationSignUpRequired) -> Self {
+        let terms = required.terms_of_service;
+        Self::SignUpRequired(terms.map(|tl::enums::help::TermsOfService::Service(terms)| terms))
+    }
+}
 
 /// Login token needed to continue the login process after sending the code.
 #[derive(Clone, PartialEq)]
@@ -368,7 +376,7 @@ impl Client {
     /// let user = match client.sign_in(&token, &code).await {
     ///     Ok(user) => user,
     ///     Err(SignInError::PasswordRequired(_token)) => panic!("Please provide a password"),
-    ///     Err(SignInError::SignUpRequired) => panic!("Sign up required"),
+    ///     Err(SignInError::SignUpRequired(_terms)) => panic!("Sign up required"),
     ///     Err(err) => {
     ///         println!("Failed to sign in as a user :(\n{}", err);
     ///         return Err(err.into());
@@ -405,8 +413,8 @@ impl Client {
             Ok(tl::enums::auth::Authorization::Authorization(x)) => {
                 self.complete_login(x).await.map_err(SignInError::Other)
             }
-            Ok(tl::enums::auth::Authorization::SignUpRequired(_)) => {
-                Err(SignInError::SignUpRequired)
+            Ok(tl::enums::auth::Authorization::SignUpRequired(required)) => {
+                Err(SignInError::sign_up(required))
             }
             Err(err) if err.is("SESSION_PASSWORD_NEEDED") => {
                 let password_token = self.get_password_information().await;
@@ -499,8 +507,8 @@ impl Client {
             Ok(tl::enums::auth::Authorization::Authorization(x)) => {
                 self.complete_login(x).await.map_err(SignInError::Other)
             }
-            Ok(tl::enums::auth::Authorization::SignUpRequired(_)) => {
-                Err(SignInError::SignUpRequired)
+            Ok(tl::enums::auth::Authorization::SignUpRequired(required)) => {
+                Err(SignInError::sign_up(required))
             }
             Err(err) if err.is("PASSWORD_HASH_INVALID") => {
                 // The parameters can only be used once.

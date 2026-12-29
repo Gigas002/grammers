@@ -41,6 +41,31 @@ pub(crate) fn generate_random_ids(n: usize) -> Vec<i64> {
     (0..n).map(|_| generate_random_id()).collect()
 }
 
+#[cfg(any(feature = "auth-extended", feature = "message-links"))]
+const B64URL_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+/// Without padding, as it's used in links.
+#[cfg(any(feature = "auth-extended", feature = "message-links"))]
+pub(crate) fn encode_base64url(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+
+        out.push(B64URL_TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(B64URL_TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(B64URL_TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(B64URL_TABLE[(triple & 0x3f) as usize] as char);
+        }
+    }
+    out
+}
+
 pub(crate) fn date(date: i32) -> Timestamp {
     Timestamp::from_second(date as i64).expect("date out of range")
 }

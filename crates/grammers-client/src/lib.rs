@@ -93,29 +93,34 @@
 //!
 //! The following features are turned on by default:
 //! - `fs`: Enables the methods that read or write files, with the `tokio/fs` feature.
+//! - `file-cache`: Enables a directory where downloaded files are kept, with limits of size, age and number (implies `fs`).
 //! - `mime-guess`: Enables guessing the MIME type of uploaded files from their name.
 //!
 //! ## Optional feature flags
 //! - `entities`: Enables typed Layer 238 message entity codec, safe UTF-16/UTF-8 conversion, and Telegram-flavor Markdown parsing.
 //! - `markdown`: Enables CommonMark Markdown to MessageEntity parsing (implies `entities`).
 //! - `html`: Enables HTML to MessageEntity parsing (implies `entities`).
-//! - `auth-extended`: Enables QR login, email verification, login code resend, and nearest-DC discovery.
-//! - `reactions`: Enables reaction discovery, per-emoji toggling, and who-reacted listing.
+//! - `auth-extended`: Enables QR login, email verification, login code resend, signing up, and nearest-DC discovery.
+//! - `reactions`: Enables the reactions that can be added to a message, per-emoji toggling, and who-reacted listing.
 //! - `stickers`: Enables sticker sets, recent stickers, saved GIFs, and sticker sending.
 //! - `inline-bots`: Enables full inline result classification and extended send options.
-//! - `account-settings`: Enables privacy rules, notification settings, reports, active sessions, web authorizations, and 2FA cloud password settings.
-//! - `folders`: Enables chat folders, shareable folder links (`chatlists.*`), and Saved Messages sub-dialogs.
-//! - `topics`: Enables forum topics CRUD and pagination.
-//! - `contacts`: Enables contacts listing, add/delete, and phone-book import.
+//! - `account-settings`: Enables privacy rules, notification settings, being online, sensitive content, reports, active sessions, web authorizations, and 2FA cloud password settings.
+//! - `folders`: Enables chat folders, shareable folder links (`chatlists.*`), archived, pinned and unread chats, and Saved Messages sub-dialogs.
+//! - `topics`: Enables forum topics CRUD and pagination, and the messages of topics, threads and comments.
+//! - `drafts`: Enables saving, reading and removing drafts, the messages that aren't sent yet.
+//! - `message-links`: Enables links to messages, and the HTML code to show them in a website.
+//! - `contacts`: Enables contacts listing, add/delete, phone-book import, and blocking people.
 //! - `scheduling`: Enables scheduled message listing, immediate send, and deletion.
 //! - `polls`: Enables polls, quizzes, voting, and Layer 238 collaborative to-do lists.
 //! - `bots-extended`: Enables `/start` deep links, bot command extraction, and callback button answers.
 //! - `peer-admin`: Enables group/channel creation, administration, invite links, join requests, and admin log.
+//! - `profile`: Enables the full information of users, groups and channels, and changing your name, biography and username.
 //! - `translate`: Enables message/text translation (`messages.translateText`, `messages.togglePeerTranslations`).
 //! - `transcribe`: Enables voice/video-note audio transcription (`messages.transcribeAudio`, `messages.transcribeAudioFile`, `messages.rateTranscribedAudio`).
 //! - `passkeys`: Enables WebAuthn passkey login and account management (`auth.*Passkey*`, `account.*Passkey*`).
 //! - `calls`: Enables 1:1 VoIP and group/conference call signaling (`phone.*`) without WebRTC/C++ dependencies.
 //! - `stories`: Enables Telegram Stories reading, reacting, publishing, editing, stealth mode, viewer lists, and albums (`stories.*`).
+//! - `sponsored`: Enables sponsored messages in chats, videos and the feed, and reporting them.
 //! - `proxy`: Enables `grammers-mtsender/proxy` feature.
 //! - `scheduler`: Enables `grammers-mtsender/scheduler` priority request scheduler.
 //! - `cdn`: Enables file downloads from Telegram's CDN, with their decryption and verification.

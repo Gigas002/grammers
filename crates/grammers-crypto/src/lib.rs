@@ -227,21 +227,17 @@ pub fn generate_key_data_from_nonce(
     let hash3 = sha1!(new_nonce, new_nonce);
 
     // key = hash1 + hash2[:12]
-    let key = {
-        let mut buffer = [0; 32];
-        buffer[..hash1.len()].copy_from_slice(&hash1);
-        buffer[hash1.len()..].copy_from_slice(&hash2[..12]);
-        buffer
-    };
+    let key = std::array::from_fn(|i| match i {
+        0..20 => hash1[i],
+        _ => hash2[i - 20],
+    });
 
     // iv = hash2[12:20] + hash3 + new_nonce[:4]
-    let iv = {
-        let mut buffer = [0; 32];
-        buffer[..8].copy_from_slice(&hash2[12..]);
-        buffer[8..28].copy_from_slice(&hash3);
-        buffer[28..].copy_from_slice(&new_nonce[..4]);
-        buffer
-    };
+    let iv = std::array::from_fn(|i| match i {
+        0..8 => hash2[12 + i],
+        8..28 => hash3[i - 8],
+        _ => new_nonce[i - 28],
+    });
 
     (key, iv)
 }

@@ -16,6 +16,10 @@ use grammers_tl_types as tl;
 
 use super::Client;
 
+mod choices;
+
+pub use choices::{ReactionChoice, ReactionChoices, ReactionLists, ReactionsUnavailable};
+
 /// Typed representation of a Telegram message reaction.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum ReactionKind {

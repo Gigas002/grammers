@@ -21,7 +21,7 @@ use crate::media::{InputMedia, Media};
 use crate::message::{
     ForwardOptions, InputMessage, InputReactions, Message, PinOptions, SendOptions,
 };
-use crate::utils::{generate_random_id, generate_random_ids};
+use crate::utils::{generate_random_id, generate_random_ids, peer_from_message};
 
 async fn map_random_ids_to_messages(
     client: &Client,
@@ -245,27 +245,64 @@ impl<R: tl::RemoteCall<Return = tl::enums::messages::Messages>> IterBuffer<R, Me
         let peers = self.client.build_peer_map(users, chats).await;
 
         let client = self.client.clone();
-        self.buffer.extend(
-            messages
-                .into_iter()
-                .map(|message| Message::from_raw(&client, message, peer, peers.handle())),
-        );
+        self.buffer.extend(messages.into_iter().map(|message| {
+            // The comments of a post are in another chat.
+            let fetched_in = peer.filter(|peer| {
+                peer.id.bare_id().is_none()
+                    || peer_from_message(&message).is_none_or(|id| PeerId::from(id) == peer.id)
+            });
+            Message::from_raw(&client, message, fetched_in, peers.handle())
+        }));
 
         Ok(rate)
     }
 }
 
-/// Iterator returned by [`Client::iter_messages`].
-pub struct MessageIter {
-    inner: IterBuffer<tl::functions::messages::GetHistory, Message>,
+/// Iterator over the messages that a request returns in pages.
+///
+/// See [`MessageIter`].
+pub struct HistoryIter<R> {
+    inner: IterBuffer<R, Message>,
     reverse: bool,
+}
+
+/// Iterator returned by [`Client::iter_messages`].
+pub type MessageIter = HistoryIter<tl::functions::messages::GetHistory>;
+
+/// The parts of a request that say which page of a history it returns.
+pub(crate) struct Page<'a> {
+    pub(crate) peer: &'a tl::enums::InputPeer,
+    pub(crate) offset_id: &'a mut i32,
+    pub(crate) offset_date: &'a mut i32,
+    pub(crate) add_offset: &'a mut i32,
+    pub(crate) limit: &'a mut i32,
+    pub(crate) min_id: &'a mut i32,
+}
+
+/// A request that returns a history in pages.
+pub(crate) trait HistoryRequest:
+    tl::RemoteCall<Return = tl::enums::messages::Messages>
+{
+    fn page(&mut self) -> Page<'_>;
+}
+
+impl HistoryRequest for tl::functions::messages::GetHistory {
+    fn page(&mut self) -> Page<'_> {
+        Page {
+            peer: &self.peer,
+            offset_id: &mut self.offset_id,
+            offset_date: &mut self.offset_date,
+            add_offset: &mut self.add_offset,
+            limit: &mut self.limit,
+            min_id: &mut self.min_id,
+        }
+    }
 }
 
 impl MessageIter {
     fn new(client: &Client, peer: PeerRef) -> Self {
-        let inner = IterBuffer::from_request(
+        Self::from_request(
             client,
-            MAX_LIMIT,
             tl::functions::messages::GetHistory {
                 peer: peer.into(),
                 offset_id: 0,
@@ -276,23 +313,31 @@ impl MessageIter {
                 min_id: 0,
                 hash: 0,
             },
-        );
+        )
+    }
+}
 
+#[allow(
+    private_bounds,
+    reason = "which requests can be used is not for applications to choose"
+)]
+impl<R: HistoryRequest> HistoryIter<R> {
+    pub(crate) fn from_request(client: &Client, request: R) -> Self {
         Self {
-            inner,
+            inner: IterBuffer::from_request(client, MAX_LIMIT, request),
             reverse: false,
         }
     }
 
     /// Changes the starting message ID (exclusive).
     pub fn offset_id(mut self, offset: i32) -> Self {
-        self.inner.request.offset_id = offset;
+        *self.inner.request.page().offset_id = offset;
         self
     }
 
     /// Changes the starting message date.
     pub fn offset_date(mut self, offset: i32) -> Self {
-        self.inner.request.offset_date = offset;
+        *self.inner.request.page().offset_date = offset;
         self
     }
 
@@ -307,11 +352,11 @@ impl MessageIter {
         self
     }
 
-    /// Determines the total number of messages in the chat.
+    /// Determines the total number of messages.
     ///
     /// This only performs a network call if `next` has not been called before.
     pub async fn total(&mut self) -> Result<usize, InvocationError> {
-        self.inner.request.limit = 1;
+        *self.inner.request.page().limit = 1;
         self.inner.get_total().await
     }
 
@@ -324,30 +369,31 @@ impl MessageIter {
             return result;
         }
 
-        self.inner.request.limit = self.inner.determine_limit(MAX_LIMIT);
-        let request = &mut self.inner.request;
+        let limit = self.inner.determine_limit(MAX_LIMIT);
+        let page = self.inner.request.page();
+        *page.limit = limit;
         if self.reverse {
-            request.add_offset = -request.limit;
-            request.min_id = request.offset_id;
-            if request.offset_id == 0 && request.offset_date == 0 {
+            *page.add_offset = -limit;
+            *page.min_id = *page.offset_id;
+            if *page.offset_id == 0 && *page.offset_date == 0 {
                 // With no explicit offset, start from the oldest available page.
-                request.offset_id = 1;
-                request.add_offset = -request.limit + 1; // +1 to include the first message (ID=1)
+                *page.offset_id = 1;
+                *page.add_offset = -limit + 1; // +1 to include the first message (ID=1)
             }
         }
+        let peer = PeerRef::from(page.peer);
         self.inner
-            .fill_buffer(
-                self.inner.request.limit,
-                self.reverse,
-                Some(self.inner.request.peer.clone().into()),
-            )
+            .fill_buffer(limit, self.reverse, Some(peer))
             .await?;
 
         // Don't bother updating offsets if this is the last time stuff has to be fetched.
-        if !self.inner.last_chunk && !self.inner.buffer.is_empty() {
-            let last = &self.inner.buffer[self.inner.buffer.len() - 1];
-            self.inner.request.offset_id = last.id();
-            self.inner.request.offset_date = last.date_timestamp();
+        if !self.inner.last_chunk
+            && let Some(last) = self.inner.buffer.back()
+        {
+            let (id, date) = (last.id(), last.date_timestamp());
+            let page = self.inner.request.page();
+            *page.offset_id = id;
+            *page.offset_date = date;
         }
 
         Ok(self.inner.pop_item())
@@ -1475,13 +1521,12 @@ impl Client {
         &self,
         peer: C,
     ) -> Result<(), InvocationError> {
-        self.invoke(&tl::functions::messages::UnpinAllMessages {
+        self.invoke_for_all_messages(&tl::functions::messages::UnpinAllMessages {
             peer: peer.into().into(),
             top_msg_id: None,
             saved_peer_id: None,
         })
-        .await?;
-        Ok(())
+        .await
     }
 
     /// Send reaction.
@@ -1595,11 +1640,10 @@ impl Client {
         peer: C,
         top_msg_id: Option<i32>,
     ) -> Result<(), InvocationError> {
-        self.invoke(&tl::functions::messages::ReadMentions {
+        self.invoke_for_all_messages(&tl::functions::messages::ReadMentions {
             peer: peer.into().into(),
             top_msg_id,
         })
         .await
-        .map(drop)
     }
 }

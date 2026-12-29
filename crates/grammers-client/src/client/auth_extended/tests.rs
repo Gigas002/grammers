@@ -1,9 +1,11 @@
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use grammers_session::types::PeerId;
 use grammers_tl_types::{Deserializable, Serializable};
 
 use super::*;
-use crate::test_server;
+use crate::test_server::{self, SELF_ID, raw};
 
 #[test]
 fn qr_login_url_roundtrip_and_padding_lengths() {
@@ -144,4 +146,87 @@ async fn an_email_can_be_added_when_it_is_needed_to_sign_in() {
         client.sign_in(&token, "456").await,
         Err(SignInError::InvalidCode)
     ));
+}
+
+#[tokio::test]
+async fn accounts_are_created_after_the_code() {
+    let terms = |id: &str| tl::types::help::TermsOfService {
+        popup: true,
+        id: tl::types::DataJson {
+            data: id.to_owned(),
+        }
+        .into(),
+        text: "Be nice".to_owned(),
+        entities: Vec::new(),
+        min_age_confirm: Some(16),
+    };
+    let accepted = Arc::new(Mutex::new(false));
+    let is_accepted = Arc::clone(&accepted);
+    let client = test_server::client(move |_, request| {
+        use tl::enums::auth::Authorization;
+
+        if tl::functions::auth::SendCode::from_boxed_bytes(request).is_ok() {
+            let app = tl::types::auth::SentCodeTypeApp { length: 5 };
+            Ok(sent_code(app, "hash").to_bytes())
+        } else if tl::functions::auth::SignIn::from_boxed_bytes(request).is_ok() {
+            let required = tl::types::auth::AuthorizationSignUpRequired {
+                terms_of_service: Some(terms("1").into()),
+            };
+            Ok(Authorization::from(required).to_bytes())
+        } else if let Ok(request) = tl::functions::auth::SignUp::from_boxed_bytes(request) {
+            assert_eq!(request.phone_number, "+123");
+            assert_eq!(request.phone_code_hash, "hash");
+            assert_eq!((&*request.first_name, &*request.last_name), ("Alice", ""));
+            assert!(request.no_joined_notifications);
+            let authorization = tl::types::auth::Authorization {
+                setup_password_required: false,
+                otherwise_relogin_days: None,
+                tmp_sessions: None,
+                future_auth_token: None,
+                user: raw::user(SELF_ID),
+            };
+            Ok(Authorization::from(authorization).to_bytes())
+        } else if let Ok(request) =
+            tl::functions::help::AcceptTermsOfService::from_boxed_bytes(request)
+        {
+            assert_eq!(request.id, terms("2").id);
+            *is_accepted.lock().unwrap() = true;
+            Ok(true.to_bytes())
+        } else if tl::functions::help::GetTermsOfServiceUpdate::from_boxed_bytes(request).is_ok() {
+            let expires = 100;
+            let update: tl::enums::help::TermsOfServiceUpdate = if *is_accepted.lock().unwrap() {
+                tl::types::help::TermsOfServiceUpdateEmpty { expires }.into()
+            } else {
+                let terms_of_service = terms("2").into();
+                tl::types::help::TermsOfServiceUpdate {
+                    expires,
+                    terms_of_service,
+                }
+                .into()
+            };
+            Ok(update.to_bytes())
+        } else {
+            // What else is needed after signing in.
+            Err((400, "UNEXPECTED"))
+        }
+    })
+    .await;
+
+    let token = client.request_login_code("+123", "").await.unwrap();
+    let Err(SignInError::SignUpRequired(Some(terms))) = client.sign_in(&token, "12345").await
+    else {
+        panic!("there should be no account yet");
+    };
+    assert_eq!(terms.text, "Be nice");
+    let user = client.sign_up(&token, "Alice", "", false).await.unwrap();
+    assert_eq!(user.id(), PeerId::user_unchecked(SELF_ID));
+
+    // They changed later.
+    let (terms, _) = client.new_terms_of_service().await.unwrap();
+    client
+        .accept_terms_of_service(&terms.unwrap())
+        .await
+        .unwrap();
+    assert!(*accepted.lock().unwrap());
+    assert_eq!(client.new_terms_of_service().await.unwrap(), (None, 100));
 }

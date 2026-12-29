@@ -10,6 +10,7 @@
 
 #[cfg(feature = "account-settings")]
 mod account_settings;
+mod affected;
 mod auth;
 #[cfg(feature = "auth-extended")]
 mod auth_extended;
@@ -24,12 +25,19 @@ mod client;
 #[cfg(feature = "contacts")]
 mod contacts;
 mod dialogs;
+#[cfg(feature = "drafts")]
+mod drafts;
+#[cfg(feature = "file-cache")]
+mod file_cache;
 mod files;
 #[cfg(feature = "folders")]
 mod folders;
+mod history;
 #[cfg(feature = "inline-bots")]
 mod inline_bots;
 mod iter_buffer;
+#[cfg(feature = "message-links")]
+mod message_links;
 mod messages;
 mod net;
 #[cfg(feature = "passkeys")]
@@ -38,10 +46,14 @@ mod passkeys;
 mod peer_admin;
 #[cfg(feature = "polls")]
 mod polls;
+#[cfg(feature = "profile")]
+mod profile;
 #[cfg(feature = "reactions")]
 mod reactions;
 #[cfg(feature = "scheduling")]
 mod scheduling;
+#[cfg(feature = "sponsored")]
+mod sponsored;
 #[cfg(feature = "stickers")]
 mod stickers;
 #[cfg(feature = "stories")]
@@ -64,7 +76,7 @@ const NOT_MODIFIED_REASON: &str = "the response is not modified, but no hash was
 pub use account_settings::{
     AuthorizationInfo, CloudPasswordSettings, CloudPasswordState, GlobalPrivacyConfig,
     InputPrivacyRuleSpec, NotificationSound, NotifySettings, NotifyTarget, PrivacyKey, PrivacyRule,
-    ReportOption, ReportOutcome, WebAuthorizationInfo,
+    ReportOption, ReportOutcome, SensitiveContent, WebAuthorizationInfo,
 };
 pub use auth::{LoginToken, PasswordToken, SignInError};
 #[cfg(feature = "auth-extended")]
@@ -85,17 +97,29 @@ pub use chats::{ParticipantIter, ParticipantPermissions, ProfilePhotoIter};
 pub(crate) use client::ClientInner;
 pub use client::{Client, ClientConfiguration};
 #[cfg(feature = "contacts")]
-pub use contacts::{ContactEntry, ImportedContactsResult, NewContact};
+pub use contacts::{
+    BlockFromReplies, BlockList, BlockedIter, BlockedPeer, ContactEntry, ImportedContactsResult,
+    NewContact,
+};
 pub use dialogs::DialogIter;
+#[cfg(feature = "drafts")]
+pub use drafts::ChatDraft;
+#[cfg(feature = "file-cache")]
+pub use file_cache::{CacheLimits, CacheStatistics, CacheUsage, CachedFile, FileCache};
 pub use files::DownloadIter;
 #[cfg(feature = "transfers")]
 pub use files::{FileReferenceRefresher, TransferCancel, TransferProgress, UploadOptions};
 #[cfg(feature = "folders")]
-pub use folders::{ChatlistInviteInfo, DialogFolder, ExportedChatlistInfo, SavedDialogSummary};
+pub use folders::{
+    ChatList, ChatlistInviteInfo, DialogFolder, ExportedChatlistInfo, SavedDialogSummary,
+};
+pub use history::MessageViews;
 #[cfg(feature = "inline-bots")]
 pub use inline_bots::{InlineResultKind, InlineSendOptions, classify_inline_result};
 pub use iter_buffer::IterBuffer;
-pub use messages::{GlobalSearchIter, MessageIter, SearchIter};
+#[cfg(feature = "message-links")]
+pub use message_links::LinkOptions;
+pub use messages::{GlobalSearchIter, HistoryIter, MessageIter, SearchIter};
 #[cfg(feature = "passkeys")]
 pub use passkeys::{
     PasskeyInfo, PasskeyLoginCredential, PasskeyLoginMigration, PasskeyRegistrationCredential,
@@ -107,10 +131,15 @@ pub use polls::{NewPoll, NewTodoList, PollVoteEntry, PollVotesPage};
 #[cfg(feature = "reactions")]
 pub use reactions::{
     AvailableReactionInfo, ChatAvailableReactions, MessagePeerReactionInfo, MessageReactionsPage,
-    ReactionKind, merge_chosen_reactions,
+    ReactionChoice, ReactionChoices, ReactionKind, ReactionLists, ReactionsUnavailable,
+    merge_chosen_reactions,
 };
 #[cfg(feature = "scheduling")]
 pub use scheduling::ScheduleTime;
+#[cfg(feature = "sponsored")]
+pub use sponsored::{
+    SponsoredClick, SponsoredMessage, SponsoredMessages, SponsoredReport, SponsoredReportOption,
+};
 #[cfg(feature = "stickers")]
 pub use stickers::{StickerItem, StickerSetContents, StickerSetSelector, StickerSetSummary};
 #[cfg(feature = "stories")]
@@ -120,7 +149,7 @@ pub use stories::{
     StoryViewsPage, StoryViewsSummary,
 };
 #[cfg(feature = "topics")]
-pub use topics::{ForumTopicInfo, ForumTopicsPage};
+pub use topics::{ForumTopicInfo, ForumTopicsPage, ThreadIter};
 #[cfg(feature = "transcribe")]
 pub use transcribe::TranscribedAudio;
 #[cfg(feature = "translate")]

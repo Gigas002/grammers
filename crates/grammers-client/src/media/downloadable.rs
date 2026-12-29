@@ -29,4 +29,22 @@ pub trait Downloadable {
     fn dc_id(&self) -> Option<i32> {
         None
     }
+
+    /// What the file is for, to keep it with others like it.
+    #[cfg(feature = "file-cache")]
+    fn file_kind(&self) -> super::FileKind {
+        self.to_raw_input_location()
+            .map_or(super::FileKind::Document, |location| {
+                super::FileKind::of_location(&location)
+            })
+    }
+
+    /// The end of the name of the file, such as `mp4`, if it's known.
+    ///
+    /// It may be from whoever sent the file.
+    #[cfg(feature = "file-cache")]
+    fn file_extension(&self) -> Option<String> {
+        use super::FileKind::{Photo, ProfilePhoto, Thumbnail};
+        matches!(self.file_kind(), Photo | ProfilePhoto | Thumbnail).then(|| "jpg".to_owned())
+    }
 }

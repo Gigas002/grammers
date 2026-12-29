@@ -1214,3 +1214,101 @@ fn test_unexpected_channel_differences_do_not_panic() {
     );
     assert!(message_boxes.check_deadlines() > Instant::now());
 }
+
+/// The header of a message that was sent as the given reply, and is only known from the request.
+fn sent_reply_header(reply: tl::types::InputReplyToMessage) -> tl::types::MessageReplyHeader {
+    reset_time();
+    let (updates, _, _) = MessageBoxes::new()
+        .process_updates(UpdatesLike::ShortSentMessage {
+            request: tl::functions::messages::SendMessage {
+                no_webpage: false,
+                silent: false,
+                background: false,
+                clear_draft: false,
+                noforwards: false,
+                update_stickersets_order: false,
+                invert_media: false,
+                allow_paid_floodskip: false,
+                peer: tl::types::InputPeerChat { chat_id: 1 }.into(),
+                reply_to: Some(reply.into()),
+                message: "reply".to_owned(),
+                random_id: 1,
+                reply_markup: None,
+                entities: None,
+                schedule_date: None,
+                schedule_repeat_period: None,
+                send_as: None,
+                quick_reply_shortcut: None,
+                effect: None,
+                allow_paid_stars: None,
+                suggested_post: None,
+                rich_message: None,
+            },
+            update: tl::types::UpdateShortSentMessage {
+                out: true,
+                id: 2,
+                pts: 1,
+                pts_count: 1,
+                date: 1,
+                media: None,
+                entities: None,
+                ttl_period: None,
+            },
+        })
+        .unwrap();
+    let [(tl::enums::Update::NewMessage(update), _)] = updates.as_slice() else {
+        panic!("unexpected updates: {updates:?}")
+    };
+    let tl::enums::Message::Message(message) = &update.message else {
+        panic!("unexpected message: {:?}", update.message)
+    };
+    match &message.reply_to {
+        Some(tl::enums::MessageReplyHeader::Header(header)) => header.clone(),
+        other => panic!("unexpected header: {other:?}"),
+    }
+}
+
+#[test]
+fn test_sent_replies_keep_what_they_reply_to() {
+    let plain = tl::types::InputReplyToMessage {
+        reply_to_msg_id: 1,
+        top_msg_id: None,
+        reply_to_peer_id: None,
+        quote_text: None,
+        quote_entities: None,
+        quote_offset: None,
+        monoforum_peer_id: None,
+        todo_item_id: None,
+        poll_option: None,
+        quote_rich: None,
+    };
+    let header = sent_reply_header(plain.clone());
+    assert_eq!(header.reply_to_msg_id, Some(1));
+    assert!(!header.quote);
+
+    // The offset is optional.
+    let header = sent_reply_header(tl::types::InputReplyToMessage {
+        quote_text: Some("quote".to_owned()),
+        ..plain.clone()
+    });
+    assert!(header.quote);
+    assert_eq!(header.quote_text.as_deref(), Some("quote"));
+    assert_eq!(header.quote_offset, None);
+
+    let rich = Some(vec![tl::enums::RichText::TextEmpty]);
+    let header = sent_reply_header(tl::types::InputReplyToMessage {
+        quote_rich: rich.clone(),
+        ..plain.clone()
+    });
+    assert!(header.quote);
+    assert_eq!(header.quote_rich, rich);
+
+    let header = sent_reply_header(tl::types::InputReplyToMessage {
+        todo_item_id: Some(3),
+        poll_option: Some(vec![4]),
+        ..plain
+    });
+    assert!(!header.quote);
+    assert_eq!(header.todo_item_id, Some(3));
+    assert_eq!(header.poll_option, Some(vec![4]));
+}

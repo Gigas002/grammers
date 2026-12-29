@@ -22,19 +22,19 @@ with Telegram's servers.
 
 | Area | Covered | Partly | Missing | Not applicable | All |
 | ---- | ------: | -----: | ------: | -------------: | --: |
-| Logging in and sessions | 30 | | 13 | 2 | 45 |
+| Logging in and sessions | 32 | | 11 | 2 | 45 |
 | Password and email | 8 | 2 | 11 | | 21 |
-| Account and profile | 11 | | 42 | | 53 |
-| Contacts and users | 11 | | 21 | | 32 |
-| Lists of chats, folders and search | 11 | | 34 | | 45 |
-| Sending and editing messages | 19 | 1 | 12 | | 32 |
-| Reading messages | 22 | 2 | 42 | | 66 |
+| Account and profile | 16 | | 37 | | 53 |
+| Contacts and users | 17 | | 15 | | 32 |
+| Lists of chats, folders and search | 15 | | 30 | | 45 |
+| Sending and editing messages | 21 | 1 | 10 | | 32 |
+| Reading messages | 28 | | 38 | | 66 |
 | Text | 4 | | 1 | 10 | 15 |
-| Reactions, polls and checklists | 10 | | 15 | | 25 |
-| Topics | 9 | | 26 | | 35 |
+| Reactions, polls and checklists | 11 | | 14 | | 25 |
+| Topics | 10 | | 25 | | 35 |
 | Groups and channels | 31 | | 59 | | 90 |
 | Notifications | 7 | | 8 | | 15 |
-| Files | 6 | | 21 | 5 | 32 |
+| Files | 10 | | 17 | 5 | 32 |
 | Stickers, emoji and backgrounds | 6 | | 64 | | 70 |
 | Bots | 4 | 1 | 88 | | 93 |
 | Business | | | 53 | | 53 |
@@ -42,12 +42,12 @@ with Telegram's servers.
 | Calls | 30 | 2 | 29 | | 61 |
 | Stories | 17 | 1 | 20 | 1 | 39 |
 | Communities, newsfeed and newer parts of the API | 6 | | 67 | | 73 |
-| Gifts, Stars, Premium, advertisements and statistics | | | 130 | | 130 |
+| Gifts, Stars, Premium, advertisements and statistics | 12 | | 118 | | 130 |
 | TON wallet and Passport | | | 52 | | 52 |
 | Network and proxies | 7 | | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **250** | **11** | **846** | **40** | **1147** |
+| **All** | **293** | **9** | **805** | **40** | **1147** |
 
 ## What has no function
 
@@ -81,7 +81,7 @@ TDLib also does this without being asked, or behind an option:
 | `logOut` | Covered | `Client::sign_out` |
 | `close` | Covered | `Client::disconnect` |
 | `setDatabaseEncryptionKey` | Covered | `SqliteSession::open_encrypted`, `SqliteSession::rotate_encryption_key` |
-| `registerUser`, `acceptTermsOfService` | Missing → 8 | `SignInError::SignUpRequired` is all there is |
+| `registerUser`, `acceptTermsOfService` | Covered | `Client::sign_up`, `Client::new_terms_of_service`, `Client::accept_terms_of_service` (feature `auth-extended`); Telegram only lets official apps sign up |
 | `resetAuthenticationEmailAddress`, `requestAuthenticationPasswordRecovery`, `checkAuthenticationPasswordRecoveryCode`, `recoverAuthenticationPassword` | Missing → 8 | Recovering access |
 | `checkAuthenticationPremiumPurchase`, `setAuthenticationPremiumPurchaseTransaction`, `checkAuthenticationWebToken`, `dismissWebToken`, `sendAuthenticationFirebaseSms`, `reportAuthenticationCodeMissing`, `setApplicationVerificationToken` | Missing → 16 | Only for official apps |
 | `destroy` | Not applicable | The session's file belongs to the application, which can delete it |
@@ -112,10 +112,11 @@ TDLib also does this without being asked, or behind an option:
 | `setUserPrivacySettingRules`, `getUserPrivacySettingRules` | Covered | `Client::set_privacy`, `Client::get_privacy` |
 | `setReadDatePrivacySettings`, `getReadDatePrivacySettings`, `setNewChatPrivacySettings`, `getNewChatPrivacySettings`, `setGiftSettings`, `getArchiveChatListSettings`, `setArchiveChatListSettings` | Covered | `Client::set_global_privacy_settings`, `Client::global_privacy_settings` |
 | `setAccountTtl`, `getAccountTtl`, `deleteAccount`, `setDefaultMessageAutoDeleteTime`, `getDefaultMessageAutoDeleteTime` | Missing → 8 | |
-| `getOption`, `setOption` | Missing → 8 | Those kept by Telegram, such as showing sensitive content; the others are for TDLib |
+| `getOption`, `setOption` | Covered | Those kept by Telegram: `Client::set_online`, `Client::sensitive_content`, `Client::is_notified_of_new_contacts`, `Client::global_privacy_settings` and others to change them (feature `account-settings`); the rest are for TDLib |
 | `sendPhoneNumberCode`, `resendPhoneNumberCode`, `checkPhoneNumberCode` | Missing → 8 | Changing the number, or verifying it |
 | `sendPhoneNumberFirebaseSms`, `reportPhoneNumberCodeMissing`, `reportSimBindingDiagnostics` | Missing → 16 | Only for official apps |
-| `setProfilePhoto`, `deleteProfilePhoto`, `setAccentColor`, `setUpgradedGiftColors`, `setProfileAccentColor`, `setName`, `setBio`, `setUsername`, `toggleUsernameIsActive`, `reorderActiveUsernames`, `setBirthdate`, `setMainProfileTab`, `setPersonalChat`, `setEmojiStatus` | Missing → 8 | |
+| `setName`, `setBio`, `setUsername` | Covered | `Client::set_name`, `Client::set_bio`, `Client::set_username` |
+| `setProfilePhoto`, `deleteProfilePhoto`, `setAccentColor`, `setUpgradedGiftColors`, `setProfileAccentColor`, `toggleUsernameIsActive`, `reorderActiveUsernames`, `setBirthdate`, `setMainProfileTab`, `setPersonalChat`, `setEmojiStatus` | Missing → 8 | |
 | `getUserProfileAudios`, `isProfileAudio`, `addProfileAudio`, `setProfileAudioPosition`, `removeProfileAudio` | Missing → 8 | Music in the profile |
 | `getThemedEmojiStatuses`, `getRecentEmojiStatuses`, `getDefaultEmojiStatuses`, `clearRecentEmojiStatuses`, `getThemedChatEmojiStatuses`, `getDefaultChatEmojiStatuses`, `getDisallowedChatEmojiStatuses` | Missing → 8 | |
 | `getUserProfilePhotos` | Covered | `Client::iter_profile_photos` |
@@ -126,12 +127,12 @@ TDLib also does this without being asked, or behind an option:
 | Functions of TDLib | Status | Here, or what is missing |
 | ------------------ | ------ | ------------------------ |
 | `getUser`, `getBasicGroup`, `getSupergroup`, `getChat`, `createPrivateChat`, `createBasicGroupChat`, `createSupergroupChat` | Covered | `Client::resolve_peer`; there's no need to create chats before using them |
-| `getUserFullInfo`, `getBasicGroupFullInfo`, `getSupergroupFullInfo` | Missing → 7 | |
+| `getUserFullInfo`, `getBasicGroupFullInfo`, `getSupergroupFullInfo` | Covered | `Client::full_user`, `Client::full_chat` |
 | `addContact`, `importContacts`, `getContacts`, `removeContacts` | Covered | `Client::add_contact`, `Client::import_contacts`, `Client::contacts`, `Client::delete_contacts` |
 | `searchContacts` | Missing → 4 | By name, without asking Telegram |
 | `getImportedContactCount`, `changeImportedContacts`, `clearImportedContacts`, `setCloseFriends`, `getCloseFriends` | Missing → 8 | |
 | `setUserPersonalProfilePhoto`, `setUserNote`, `suggestUserProfilePhoto`, `suggestUserBirthdate`, `searchUserByPhoneNumber`, `sharePhoneNumber` | Missing → 8 | |
-| `setMessageSenderBlockList`, `blockMessageSenderFromReplies`, `getBlockedMessageSenders` | Missing → 8 | |
+| `setMessageSenderBlockList`, `blockMessageSenderFromReplies`, `getBlockedMessageSenders` | Covered | `Client::block`, `Client::unblock`, `Client::iter_blocked`, `Client::block_from_replies` |
 | `getGroupsInCommon`, `canSendMessageToUser` | Missing → 7 | |
 | `getPersonalChatHistory` | Missing → 6 | Messages of the channel in a profile |
 
@@ -143,8 +144,10 @@ TDLib also does this without being asked, or behind an option:
 | `searchPublicChat` | Covered | `Client::resolve_username` |
 | `searchPublicChats`, `searchChatsOnServer` | Missing → 6 | By part of the name |
 | `searchChats`, `searchRecentlyFoundChats`, `addRecentlyFoundChat`, `removeRecentlyFoundChat`, `clearRecentlyFoundChats`, `getRecentlyOpenedChats` | Missing → 4 | Without asking Telegram |
-| `getTopChats`, `removeTopChat`, `toggleChatIsPinned`, `setPinnedChats`, `readChatList`, `toggleChatIsMarkedAsUnread` | Missing → 6 | |
-| `getChatListsToAddChat`, `addChatToList` | Missing → 7 | The archive |
+| `toggleChatIsPinned`, `setPinnedChats`, `toggleChatIsMarkedAsUnread` | Covered | `Client::add_to_chat_list`, `Client::set_pinned`, `Client::set_pinned_chats`, `Client::set_marked_as_unread` |
+| `getTopChats`, `removeTopChat`, `readChatList` | Missing → 6 | |
+| `addChatToList` | Covered | `Client::add_to_chat_list`, `Client::set_pinned`, `Client::set_pinned_chats`, `Client::set_marked_as_unread` |
+| `getChatListsToAddChat` | Missing → 7 | The archive |
 | `getChatFolder`, `createChatFolder`, `editChatFolder`, `deleteChatFolder`, `reorderChatFolders` | Covered | `Client::dialog_folders`, `Client::update_dialog_folder`, `Client::delete_dialog_folder`, `Client::reorder_dialog_folders` |
 | `createChatFolderInviteLink`, `checkChatFolderInviteLink`, `addChatFolderByInviteLink` | Covered | `Client::export_chatlist_invite`, `Client::check_chatlist_invite`, `Client::join_chatlist_invite` |
 | `getChatFolderChatsToLeave`, `getChatFolderChatCount`, `toggleChatFolderTags`, `getRecommendedChatFolders`, `getChatFolderDefaultIconName`, `getChatsForChatFolderInviteLink`, `getChatFolderInviteLinks`, `editChatFolderInviteLink`, `deleteChatFolderInviteLink`, `getChatFolderNewChats`, `processChatFolderNewChats` | Missing → 7 | |
@@ -164,7 +167,8 @@ TDLib also does this without being asked, or behind an option:
 | `editInlineMessageText`, `editInlineMessageLiveLocation`, `editInlineMessageMedia`, `editInlineMessageCaption`, `editInlineMessageReplyMarkup` | Covered | `InlineSend::edit_message` |
 | `getChatScheduledMessages`, `editMessageSchedulingState` | Covered | `Client::scheduled_messages`, `Client::send_scheduled_now`, `Client::edit_message` |
 | `resendMessages`, `addLocalMessage`, `deleteChatReplyMarkup`, `setChatClientData` | Missing → 4 | Messages that wait to be sent and data of the application, kept after a restart |
-| `deleteChatMessagesByDate`, `setMessageFactCheck`, `getChatAvailableMessageSenders`, `setChatMessageSender`, `getMessageEffect`, `setChatDraftMessage`, `clearAllDraftMessages` | Missing → 6 | |
+| `setChatDraftMessage`, `clearAllDraftMessages` | Covered | `Client::save_draft`, `Client::delete_draft`, `Client::clear_all_drafts`, `Client::drafts` |
+| `deleteChatMessagesByDate`, `setMessageFactCheck`, `getChatAvailableMessageSenders`, `setChatMessageSender`, `getMessageEffect` | Missing → 6 | |
 | `deleteChatMessagesBySender` | Missing → 7 | |
 | `toggleChatDefaultDisableNotification` | Covered | `NotifySettings` has it as `silent` |
 
@@ -178,17 +182,20 @@ TDLib also does this without being asked, or behind an option:
 | `getChatPinnedMessage` | Covered | `Client::get_pinned_message` |
 | `getCallbackQueryMessage` | Covered | `CallbackQuery::load_message` |
 | `getChatHistory`, `getChatMessageByDate` | Covered | `Client::iter_messages`, `MessageIter::offset_date` |
-| `deleteChatHistory` | Partly → 6 | `Client::delete_dialog` removes it only for oneself, together with the chat |
-| `getFullRichMessage`, `getMessageProperties`, `getPollOptionProperties`, `getMessageThread`, `getMessageReadDate`, `getMessageViewers`, `getMessageAuthor`, `getMessageThreadHistory` | Missing → 6 | |
+| `deleteChatHistory` | Covered | `Client::delete_history`, `Client::clear_history` |
+| `getMessageThreadHistory` | Covered | `Client::iter_thread` |
+| `getFullRichMessage`, `getMessageProperties`, `getPollOptionProperties`, `getMessageThread`, `getMessageReadDate`, `getMessageViewers`, `getMessageAuthor` | Missing → 6 | |
 | `searchChatMessages` | Covered | `Client::search_messages` |
 | `getChatMessageCount` | Covered | `SearchIter::total` |
 | `searchMessages` | Covered | `Client::search_all_messages` |
 | `searchSecretMessages`, `getSearchedForTags`, `removeSearchedForTag`, `clearSearchedForTags` | Missing → 4 | Search in what's stored |
 | `searchSavedMessages`, `searchCallMessages`, `searchOutgoingDocumentMessages`, `getPublicPostSearchLimits`, `searchPublicPosts`, `searchPublicMessagesByTag`, `deleteAllCallMessages`, `searchChatRecentLocationMessages`, `getChatSparseMessagePositions`, `getChatMessageCalendar`, `getChatMessageCounts`, `getChatMessagePosition` | Missing → 6 | |
-| `getMessageLink`, `getMessageEmbeddingCode`, `getMessageLinkInfo` | Missing → 6 | |
-| `viewMessages` | Partly → 6 | `Client::mark_as_read` for the whole chat; views aren't counted |
+| `getMessageLink`, `getMessageEmbeddingCode` | Covered | Links to messages, and code to show them in websites: `message_link`, `message_embed_code` (feature `message-links`) |
+| `getMessageLinkInfo` | Missing → 6 | |
+| `viewMessages` | Covered | `Client::view_messages`, `Client::mark_as_read_until`, `Client::mark_thread_as_read` |
 | `openChat`, `closeChat` | Missing → 6 | Channels that aren't joined only send updates while they're open |
-| `openMessageContent`, `listenToAudio`, `sendMessageViewMetrics` | Missing → 6 | |
+| `openMessageContent` | Covered | `Client::mark_contents_as_read` |
+| `listenToAudio`, `sendMessageViewMetrics` | Missing → 6 | |
 | `readAllChatMentions`, `readAllForumTopicMentions` | Covered | `Client::read_mentions` |
 | `readAllChatReactions`, `readAllChatPollVotes` | Missing → 6 | |
 | `translateText`, `translateMessageText` | Covered | `Client::translate_texts`, `Client::translate_messages` |
@@ -218,7 +225,8 @@ TDLib also does this without being asked, or behind an option:
 | `getEmojiReaction` | Covered | `Client::available_reactions` |
 | `addMessageReaction`, `removeMessageReaction`, `setMessageReactions` | Covered | `Client::toggle_reaction`, `Client::send_reactions` |
 | `getMessageAddedReactions` | Covered | `Client::message_reactions_list` |
-| `getMessageAvailableReactions`, `clearRecentReactions`, `setDefaultReactionType`, `getSavedMessagesTags`, `setSavedMessagesTagLabel` | Missing → 6 | |
+| `getMessageAvailableReactions` | Covered | `Client::reactions_for`, with the lists of `Client::reaction_lists` (feature `reactions`) |
+| `clearRecentReactions`, `setDefaultReactionType`, `getSavedMessagesTags`, `setSavedMessagesTagLabel` | Missing → 6 | |
 | `deleteAllRecentMessageReactionsFromSender`, `deleteMessageReactionsFromSender`, `reportMessageReactions` | Missing → 7 | |
 | `getChatAvailablePaidMessageReactionSenders`, `addPendingPaidMessageReaction`, `commitPendingPaidMessageReactions`, `removePendingPaidMessageReactions`, `setPaidMessageReactionType` | Missing → 14 | |
 | `setPollAnswer`, `getPollVoters`, `stopPoll` | Covered | `Client::send_vote`, `Client::poll_votes`, `Client::close_poll` |
@@ -233,7 +241,8 @@ TDLib also does this without being asked, or behind an option:
 | `editForumTopic`, `toggleForumTopicIsClosed`, `toggleGeneralForumTopicIsHidden` | Covered | `Client::edit_forum_topic` |
 | `toggleForumTopicIsPinned`, `deleteForumTopic` | Covered | `Client::pin_forum_topic`, `Client::delete_topic_history` |
 | `setForumTopicNotificationSettings` | Covered | `Client::update_notify_settings` |
-| `getForumTopicDefaultIcons`, `getForumTopic`, `getForumTopicHistory`, `getForumTopicLink`, `getForumTopicPopularIcons`, `setPinnedForumTopics`, `readAllForumTopicReactions`, `readAllForumTopicPollVotes`, `unpinAllForumTopicMessages` | Missing → 6 | |
+| `getForumTopicHistory` | Covered | `Client::iter_thread` |
+| `getForumTopicDefaultIcons`, `getForumTopic`, `getForumTopicLink`, `getForumTopicPopularIcons`, `setPinnedForumTopics`, `readAllForumTopicReactions`, `readAllForumTopicPollVotes`, `unpinAllForumTopicMessages` | Missing → 6 | |
 | `loadSavedMessagesTopics` | Covered | `Client::saved_dialogs` |
 | `getSavedMessagesTopicHistory`, `getSavedMessagesTopicMessageByDate`, `deleteSavedMessagesTopicHistory`, `deleteSavedMessagesTopicMessagesByDate`, `toggleSavedMessagesTopicIsPinned`, `setPinnedSavedMessagesTopics` | Missing → 6 | |
 | `loadDirectMessagesChatTopics`, `getDirectMessagesChatTopic`, `getDirectMessagesChatTopicHistory`, `getDirectMessagesChatTopicMessageByDate`, `deleteDirectMessagesChatTopicHistory`, `deleteDirectMessagesChatTopicMessagesByDate`, `setDirectMessagesChatTopicIsMarkedAsUnread`, `unpinAllDirectMessagesChatTopicMessages`, `readAllDirectMessagesChatTopicReactions`, `getDirectMessagesChatTopicRevenue`, `toggleDirectMessagesChatTopicCanSendUnpaidMessages` | Missing → 6 | Messages to a channel |
@@ -283,8 +292,9 @@ TDLib also does this without being asked, or behind an option:
 | `getFile` | Not applicable | Files have no numbers here, a `Downloadable` says where one is |
 | `getRemoteFile` | Missing → 9 | Identifiers of files as text, as those of bots |
 | `writeGeneratedFilePart`, `setFileGenerationProgress`, `finishFileGeneration`, `readFilePart` | Not applicable | For processes that can't share memory with TDLib; `Client::upload_stream` reads from anything |
-| `deleteFile`, `addFileToDownloads`, `toggleDownloadIsPaused`, `toggleAllDownloadsArePaused`, `removeFileFromDownloads`, `removeAllFilesFromDownloads`, `searchFileDownloads` | Missing → 9 | A list of downloads that continues after a restart |
-| `getStorageStatistics`, `getStorageStatisticsFast`, `optimizeStorage` | Missing → 9 | Needs files kept by the library |
+| `deleteFile` | Covered | `FileCache::remove` (feature `file-cache`) |
+| `addFileToDownloads`, `toggleDownloadIsPaused`, `toggleAllDownloadsArePaused`, `removeFileFromDownloads`, `removeAllFilesFromDownloads`, `searchFileDownloads` | Missing → 9 | A list of downloads that continues after a restart |
+| `getStorageStatistics`, `getStorageStatisticsFast`, `optimizeStorage` | Covered | `FileCache::statistics` by kind and chat, `FileCache::clean` with `CacheLimits` (feature `file-cache`) |
 | `getDatabaseStatistics` | Missing → 4 | |
 | `setNetworkType` | Covered | `SenderPoolHandle::reconnect` |
 | `getNetworkStatistics`, `addNetworkStatistics`, `resetNetworkStatistics`, `getAutoDownloadSettingsPresets`, `setAutoDownloadSettings`, `getAutosaveSettings`, `setAutosaveSettings`, `clearAutosaveSettingsExceptions` | Missing → 9 | |
@@ -375,7 +385,8 @@ TDLib also does this without being asked, or behind an option:
 | `getAvailableGifts`, `canSendGift`, `sendGift`, `getGiftAuctionState`, `getGiftAuctionAcquiredGifts`, `openGiftAuction`, `closeGiftAuction`, `placeGiftAuctionBid`, `increaseGiftAuctionBid`, `sellGift`, `deleteGift`, `toggleGiftIsSaved`, `setPinnedGifts`, `toggleChatGiftNotifications`, `getGiftUpgradePreview`, `getUpgradedGiftVariants`, `upgradeGift`, `buyGiftUpgrade`, `craftGift`, `transferGift`, `dropGiftOriginalDetails`, `sendResoldGift`, `sendGiftPurchaseOffer`, `processGiftPurchaseOffer`, `sendGiftOnChainPurchaseOffer`, `cancelGiftOnChainPurchaseOffer`, `acceptGiftOnChainPurchaseOffer`, `declineGiftOnChainPurchaseOffer`, `getGiftOnChainPurchaseTransaction`, `getGiftOnChainListingTransaction`, `getGiftOnChainDelistingTransaction`, `getReceivedGifts`, `getReceivedGift`, `getGiftsForCrafting`, `getUpgradedGift`, `getUpgradedGiftValueInfo`, `getGiftMintingUrl`, `mintGift`, `getUpgradedGiftDepositInfo`, `displayUpgradedGift`, `getUpgradedGiftsPromotionalAnimation`, `setGiftResalePrice`, `searchGiftsForResale`, `getGiftCollections`, `createGiftCollection`, `reorderGiftCollections`, `deleteGiftCollection`, `setGiftCollectionName`, `addGiftCollectionGifts`, `removeGiftCollectionGifts`, `reorderGiftCollectionGifts`, `getUpgradedGiftEmojiStatuses`, `getCollectibleItemInfo` | Missing → 14 | |
 | `getPaidMessageRevenue`, `allowUnpaidMessagesFromUser`, `setChatPaidMessageStarCount`, `getStakeDiceState` | Missing → 14 | |
 | `getChatBoostLevelFeatures`, `getChatBoostFeatures`, `getAvailableChatBoostSlots`, `getChatBoostStatus`, `boostChat`, `getChatBoostLink`, `getChatBoostLinkInfo`, `getChatBoosts`, `getUserChatBoosts` | Missing → 14 | |
-| `getChatSponsoredMessages`, `clickChatSponsoredMessage`, `reportChatSponsoredMessage`, `getSearchSponsoredChats`, `viewSponsoredChat`, `openSponsoredChat`, `reportSponsoredChat`, `getVideoMessageAdvertisements`, `viewVideoMessageAdvertisement`, `clickVideoMessageAdvertisement`, `reportVideoMessageAdvertisement`, `getNewsfeedSponsoredMessages`, `viewNewsfeedSponsoredMessage`, `clickNewsfeedSponsoredMessage`, `reportNewsfeedSponsoredMessage`, `toggleHasSponsoredMessagesEnabled` | Missing → 14 | |
+| `getChatSponsoredMessages`, `clickChatSponsoredMessage`, `reportChatSponsoredMessage`, `getVideoMessageAdvertisements`, `viewVideoMessageAdvertisement`, `clickVideoMessageAdvertisement`, `reportVideoMessageAdvertisement`, `getNewsfeedSponsoredMessages`, `viewNewsfeedSponsoredMessage`, `clickNewsfeedSponsoredMessage`, `reportNewsfeedSponsoredMessage`, `toggleHasSponsoredMessagesEnabled` | Covered | `Client::{sponsored_messages, sponsored_messages_in_video, sponsored_messages_in_feed}` to find them, and `Client::{view_sponsored_message, click_sponsored_message, report_sponsored_message, show_sponsored_messages}` for all of them (feature `sponsored`) |
+| `getSearchSponsoredChats`, `viewSponsoredChat`, `openSponsoredChat`, `reportSponsoredChat` | Missing → 14 | |
 | `getChatRevenueStatistics`, `getChatRevenueWithdrawalUrl`, `getChatRevenueTransactions`, `getTonTransactions`, `getStarRevenueStatistics`, `getStarWithdrawalUrl`, `getStarAdAccountUrl`, `getGramRevenueStatistics`, `getGramWithdrawalUrl`, `withdrawGrams` | Missing → 14 | |
 | `getChatStatistics`, `getMessageStatistics`, `getMessagePublicForwards`, `getStoryStatistics`, `getStatisticalGraph`, `getStoryPublicForwards`, `getPollVoteStatistics` | Missing → 14 | |
 | `getPremiumLimit`, `getPremiumFeatures`, `getPremiumStickerExamples`, `getPremiumInfoSticker`, `viewPremiumFeature`, `clickPremiumSubscriptionButton`, `getPremiumState`, `getPremiumGiftPaymentOptions`, `getPremiumGiveawayPaymentOptions`, `checkPremiumGiftCode`, `applyPremiumGiftCode`, `giftPremiumWithStars`, `launchPrepaidGiveaway`, `getGiveawayInfo`, `getStarPaymentOptions`, `getStarGiftPaymentOptions`, `getStarGiveawayPaymentOptions`, `getStarTransactions`, `getStarSubscriptions`, `editStarSubscription`, `editUserStarSubscription`, `reuseStarSubscription`, `setChatAffiliateProgram`, `searchChatAffiliateProgram`, `searchAffiliatePrograms`, `connectAffiliateProgram`, `disconnectAffiliateProgram`, `getConnectedAffiliateProgram`, `getConnectedAffiliatePrograms` | Missing → 14 | |

@@ -23,6 +23,7 @@ use crate::message::{
     ForwardOptions, InputMessage, InputRichMessage, Message, PinOptions, ReplyTo, SendOptions,
 };
 use crate::peer::{Role, User};
+use crate::test_server::raw::user;
 use crate::test_server::{self, DH_PRIME, HOME_DC, OTHER_DC, SELF_ID, message, messages_slice};
 use crate::update::Update;
 
@@ -184,20 +185,20 @@ async fn messages_with_yourself_can_be_found() {
     .await;
     let peer = PeerId::self_user().to_ambient_ref();
 
-    let sent = client.send_message(peer, "note").await.unwrap();
+    let note = InputMessage::new()
+        .text("note")
+        .options(SendOptions::new().effect(8));
+    let sent = client.send_message(peer, note).await.unwrap();
     assert_eq!(sent.peer_id(), myself);
+    let tl::enums::Message::Message(raw) = &sent.raw else {
+        panic!("unexpected message: {:?}", sent.raw)
+    };
+    assert_eq!(raw.effect, Some(8));
 
     let found = client.get_messages_by_id(peer, &[5]).await.unwrap();
     assert_eq!(found[0].as_ref().unwrap().text(), "note");
     let pinned = client.get_pinned_message(peer).await.unwrap();
     assert_eq!(pinned.unwrap().text(), "note");
-}
-
-fn user(id: i64) -> tl::enums::User {
-    let mut user = tl::types::User::CONSTRUCTOR_ID.to_bytes();
-    user.extend([0; 8]); // flags
-    user.extend(id.to_bytes());
-    tl::enums::User::from_bytes(&user).unwrap()
 }
 
 #[tokio::test]

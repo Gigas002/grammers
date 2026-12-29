@@ -216,7 +216,7 @@ impl Client {
             .await
             .map(drop)
         } else {
-            self.invoke(&tl::functions::messages::DeleteHistory {
+            self.invoke_for_all_messages(&tl::functions::messages::DeleteHistory {
                 just_clear: false,
                 revoke: false,
                 peer: peer.into(),
@@ -225,11 +225,12 @@ impl Client {
                 max_date: None,
             })
             .await
-            .map(drop)
         }
     }
 
     /// Mark a peer as read.
+    ///
+    /// To only read some of its messages, use [`Client::mark_as_read_until`].
     ///
     /// If you want to get rid of all the mentions (for example, a voice note that you have not
     /// listened to yet), you need to also use [`Client::clear_mentions`].
@@ -243,18 +244,31 @@ impl Client {
     /// # }
     /// ```
     pub async fn mark_as_read<C: Into<PeerRef>>(&self, peer: C) -> Result<(), InvocationError> {
+        self.mark_as_read_until(peer, 0).await
+    }
+
+    /// Mark the messages of a peer as read up to the given one, which is included.
+    ///
+    /// # Errors
+    ///
+    /// If the request fails.
+    pub async fn mark_as_read_until<C: Into<PeerRef>>(
+        &self,
+        peer: C,
+        message_id: i32,
+    ) -> Result<(), InvocationError> {
         let peer = peer.into();
         if peer.id.kind() == PeerKind::Channel {
             self.invoke(&tl::functions::channels::ReadHistory {
                 channel: peer.into(),
-                max_id: 0,
+                max_id: message_id,
             })
             .await
             .map(drop)
         } else {
             self.invoke(&tl::functions::messages::ReadHistory {
                 peer: peer.into(),
-                max_id: 0,
+                max_id: message_id,
             })
             .await
             .map(drop)
@@ -272,11 +286,10 @@ impl Client {
     /// # }
     /// ```
     pub async fn clear_mentions<C: Into<PeerRef>>(&self, peer: C) -> Result<(), InvocationError> {
-        self.invoke(&tl::functions::messages::ReadMentions {
+        self.invoke_for_all_messages(&tl::functions::messages::ReadMentions {
             peer: peer.into().into(),
             top_msg_id: None,
         })
         .await
-        .map(drop)
     }
 }
