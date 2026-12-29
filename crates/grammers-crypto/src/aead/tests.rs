@@ -125,3 +125,55 @@ fn secret_key_debug_redacts_secret_material() {
     assert!(empty.is_empty());
     assert_eq!(format!("{empty:?}"), "SecretKey(<empty>)");
 }
+
+#[test]
+fn stretching_a_passphrase_is_argon2id() {
+    let params = StretchParams {
+        salt: [7; 16],
+        memory_kib: 64 * 1024,
+        iterations: 3,
+        lanes: 1,
+    };
+    // From `openssl kdf ARGON2ID`.
+    assert_eq!(
+        SecretKey::new("passphrase")
+            .stretch(&params)
+            .unwrap()
+            .as_str(),
+        "958206948d0c818bf39a099ad79ee322dbc52954e87ac2d90a3c3130f6b2b442"
+    );
+    assert!(SecretKey::empty().stretch(&params).unwrap().is_empty());
+
+    let generated = StretchParams::generate().unwrap();
+    assert_ne!(generated.salt, StretchParams::generate().unwrap().salt);
+    let StretchParams { salt, .. } = generated;
+    assert_eq!(generated, StretchParams { salt, ..params });
+}
+
+#[test]
+fn stretching_parameters_have_limits() {
+    let valid = StretchParams {
+        salt: [7; 16],
+        memory_kib: 64,
+        iterations: 1,
+        lanes: 1,
+    };
+    let stretch = |params| SecretKey::new("passphrase").stretch(&params);
+    assert!(stretch(valid.clone()).is_ok());
+    for (memory_kib, iterations, lanes) in [
+        (u32::MAX, 1, 1),
+        (64, u32::MAX, 1),
+        (64, 1, u32::MAX),
+        (0, 1, 1),
+        (64, 0, 1),
+        (64, 1, 0),
+    ] {
+        let params = StretchParams {
+            memory_kib,
+            iterations,
+            lanes,
+            ..valid.clone()
+        };
+        assert_eq!(stretch(params), Err(AeadError::InvalidParams));
+    }
+}

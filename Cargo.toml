@@ -9,6 +9,7 @@ repository = "https://github.com/Gigas002/grammers"
 version = "0.13.0"
 
 [workspace.dependencies]
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
 grammers-crypto = { path = "crates/grammers-crypto", version = "0.13.0" }
 grammers-mtproto = { path = "crates/grammers-mtproto", version = "0.13.0" }
 grammers-mtsender = { path = "crates/grammers-mtsender", version = "0.13.0", default-features = false }
@@ -55,6 +56,13 @@ zeroize = { version = "1", features = ["derive"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# Encrypted sessions take seconds to open without optimizations, instead of a tenth of one.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 strip = true
