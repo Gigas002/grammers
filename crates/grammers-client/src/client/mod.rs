@@ -42,6 +42,10 @@ mod scheduling;
 mod stickers;
 #[cfg(feature = "topics")]
 mod topics;
+#[cfg(feature = "transcribe")]
+mod transcribe;
+#[cfg(feature = "translate")]
+mod translate;
 mod updates;
 
 #[cfg(feature = "account-settings")]
@@ -89,4 +93,8 @@ pub use scheduling::ScheduleTime;
 pub use stickers::{StickerItem, StickerSetContents, StickerSetSelector, StickerSetSummary};
 #[cfg(feature = "topics")]
 pub use topics::{ForumTopicInfo, ForumTopicsPage};
+#[cfg(feature = "transcribe")]
+pub use transcribe::TranscribedAudio;
+#[cfg(feature = "translate")]
+pub use translate::{TranslateOptions, TranslatedText};
 pub use updates::UpdateStream;
