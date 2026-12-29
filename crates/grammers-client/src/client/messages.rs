@@ -18,7 +18,7 @@ use tracing::{Level, enabled, warn};
 
 use super::{Client, IterBuffer, NOT_MODIFIED_REASON};
 use crate::media::{InputMedia, Media};
-use crate::message::{InputMessage, InputReactions, Message};
+use crate::message::{InputMessage, InputReactions, Message, ReplyTo};
 use crate::utils::{generate_random_id, generate_random_ids};
 
 async fn map_random_ids_to_messages(
@@ -114,23 +114,6 @@ pub(crate) async fn parse_mention_entities(
 }
 
 const MAX_LIMIT: usize = 100;
-
-/// Build a reply-to a plain message by its ID, leaving all other fields unset.
-fn input_reply_to(reply_to_msg_id: i32) -> tl::enums::InputReplyTo {
-    tl::types::InputReplyToMessage {
-        reply_to_msg_id,
-        top_msg_id: None,
-        reply_to_peer_id: None,
-        quote_text: None,
-        quote_entities: None,
-        quote_offset: None,
-        monoforum_peer_id: None,
-        todo_item_id: None,
-        poll_option: None,
-        quote_rich: None,
-    }
-    .into()
-}
 
 type UnpackedMessages = (
     Vec<tl::enums::Message>,
@@ -641,7 +624,7 @@ impl Client {
                 background: message.background,
                 clear_draft: message.clear_draft,
                 peer: peer.into(),
-                reply_to: message.reply_to.map(input_reply_to),
+                reply_to: message.reply_to.as_ref().map(ReplyTo::to_raw),
                 media,
                 message: message.text.clone(),
                 random_id,
@@ -667,7 +650,7 @@ impl Client {
                 background: message.background,
                 clear_draft: message.clear_draft,
                 peer: peer.into(),
-                reply_to: message.reply_to.map(input_reply_to),
+                reply_to: message.reply_to.as_ref().map(ReplyTo::to_raw),
                 message: message.text.clone(),
                 random_id,
                 reply_markup: message.reply_markup.clone(),
@@ -794,7 +777,7 @@ impl Client {
         medias.retain(|media| media.media.is_some());
 
         let (first_media_reply_to, first_media_silent) = match medias.first() {
-            Some(media) => (media.reply_to, media.silent),
+            Some(media) => (media.reply_to.clone(), media.silent),
             None => {
                 return Err(InvocationError::Dropped(
                     "No media left after filtering out empty media.",
@@ -803,16 +786,14 @@ impl Client {
         };
         if medias.len() == 1 {
             let first_media = medias.into_iter().next().unwrap();
+            let mut message = InputMessage::new()
+                .text(first_media.caption)
+                .fmt_entities(first_media.entities)
+                .silent(first_media.silent)
+                .media(first_media.media.unwrap());
+            message.reply_to = first_media.reply_to;
             return self
-                .send_message(
-                    peer,
-                    InputMessage::new()
-                        .text(first_media.caption)
-                        .fmt_entities(first_media.entities)
-                        .reply_to(first_media.reply_to)
-                        .silent(first_media.silent)
-                        .media(first_media.media.unwrap()),
-                )
+                .send_message(peer, message)
                 .await
                 .map(|message| vec![Some(message)]);
         }
@@ -840,7 +821,7 @@ impl Client {
                 background: false,
                 clear_draft: false,
                 peer: peer.into(),
-                reply_to: first_media_reply_to.map(input_reply_to),
+                reply_to: first_media_reply_to.as_ref().map(ReplyTo::to_raw),
                 schedule_date: None,
                 multi_media,
                 send_as: None,

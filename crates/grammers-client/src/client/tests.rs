@@ -19,7 +19,7 @@ use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
 
 use crate::client::{PasswordToken, SignInError};
 use crate::media::{InputMedia, InputVideo, Uploaded};
-use crate::message::{InputMessage, InputRichMessage, Message};
+use crate::message::{InputMessage, InputRichMessage, Message, ReplyTo};
 use crate::peer::{Role, User};
 use crate::test_server::{self, DH_PRIME, HOME_DC, OTHER_DC, SELF_ID, message, messages_slice};
 use crate::update::Update;
@@ -788,6 +788,64 @@ async fn albums_keep_the_options_of_uploaded_media() {
     assert!(video.spoiler);
     assert_eq!(video.video_cover, Some(tl::enums::InputPhoto::Empty));
     assert_eq!(video.video_timestamp, Some(3));
+}
+
+/// A photo that was already uploaded, and doesn't need to be uploaded again to send it.
+fn photo() -> InputMedia {
+    let mut media = InputMedia::new();
+    media.media = Some(
+        tl::types::InputMediaPhoto {
+            spoiler: false,
+            live_photo: false,
+            id: tl::enums::InputPhoto::Empty,
+            ttl_seconds: None,
+            video: None,
+        }
+        .into(),
+    );
+    media
+}
+
+#[tokio::test]
+async fn messages_and_albums_are_sent_as_replies() {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::clone(&sent);
+    let client = test_server::client(move |_, request| {
+        let reply = if let Ok(r) = tl::functions::messages::SendMessage::from_boxed_bytes(request) {
+            r.reply_to
+        } else if let Ok(r) = tl::functions::messages::SendMedia::from_boxed_bytes(request) {
+            r.reply_to
+        } else {
+            tl::functions::messages::SendMultiMedia::from_boxed_bytes(request)
+                .unwrap()
+                .reply_to
+        };
+        received.lock().unwrap().push(reply.unwrap());
+        Ok(tl::enums::Updates::TooLong.to_bytes())
+    })
+    .await;
+
+    let reply = ReplyTo::message(5).quote("the");
+    let message = InputMessage::new().text("a").reply(reply.clone());
+    client.send_message(chat(), message.clone()).await.unwrap();
+    client
+        .send_message(chat(), message.media(photo().media.unwrap()))
+        .await
+        .unwrap();
+    for medias in [
+        vec![photo().reply(reply.clone())],
+        vec![photo().reply(reply.clone()), photo()],
+    ] {
+        client.send_album(chat(), medias).await.unwrap();
+    }
+    client
+        .send_message(chat(), InputMessage::new().text("a").reply_to(Some(6)))
+        .await
+        .unwrap();
+
+    let mut expected = vec![reply.to_raw(); 4];
+    expected.push(ReplyTo::message(6).to_raw());
+    assert_eq!(*sent.lock().unwrap(), expected);
 }
 
 #[tokio::test]

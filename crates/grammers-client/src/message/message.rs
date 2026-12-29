@@ -15,7 +15,7 @@ use grammers_session::types::{PeerId, PeerKind, PeerRef};
 use grammers_tl_types as tl;
 use jiff::Timestamp;
 
-use super::{InputMessage, InputReactions};
+use super::{InputMessage, InputReactions, ReplyTo};
 use crate::Client;
 use crate::media::{InputMedia, Media, Photo};
 #[cfg(any(feature = "markdown", feature = "html"))]
@@ -86,26 +86,7 @@ impl Message {
                 saved_peer_id: None,
                 fwd_from: None,
                 via_bot_id: None,
-                reply_to: input.reply_to.map(|reply_to_msg_id| {
-                    tl::types::MessageReplyHeader {
-                        reply_to_scheduled: false,
-                        forum_topic: false,
-                        quote: false,
-                        reply_to_ephemeral: false,
-                        reply_to_msg_id: Some(reply_to_msg_id),
-                        reply_to_peer_id: None,
-                        reply_from: None,
-                        reply_media: None,
-                        reply_to_top_id: None,
-                        quote_text: None,
-                        quote_entities: None,
-                        quote_offset: None,
-                        todo_item_id: None,
-                        poll_option: None,
-                        quote_rich: None,
-                    }
-                    .into()
-                }),
+                reply_to: input.reply_to.as_ref().map(ReplyTo::to_header),
                 date: updates.date,
                 message: input.text,
                 media: updates.media,
@@ -707,7 +688,7 @@ impl Message {
         mut medias: Vec<InputMedia>,
     ) -> Result<Vec<Option<Self>>, InvocationError> {
         if let Some(first) = medias.first_mut() {
-            first.reply_to = Some(self.id());
+            first.reply_to = Some(self.id().into());
         }
         self.client
             .send_album(

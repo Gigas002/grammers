@@ -15,6 +15,7 @@ use grammers_session::types::PeerRef;
 use grammers_tl_types as tl;
 
 use super::bots::InlineResult;
+use crate::message::ReplyTo;
 use crate::utils::generate_random_id;
 
 /// Classification of a Telegram inline bot result across all 12 standard kinds.
@@ -37,13 +38,13 @@ pub enum InlineResultKind {
 }
 
 /// Options for sending an inline bot result via [`InlineResult::send_with_options`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct InlineSendOptions {
     pub silent: bool,
     pub background: bool,
     pub clear_draft: bool,
     pub hide_via: bool,
-    pub reply_to: Option<i32>,
+    pub reply_to: Option<ReplyTo>,
 }
 
 /// Classify a Telegram inline bot result from its `type` string and optional media document.
@@ -137,22 +138,6 @@ impl InlineResult {
         peer: C,
         options: InlineSendOptions,
     ) -> Result<(), InvocationError> {
-        let reply_to = options.reply_to.map(|reply_to_msg_id| {
-            tl::types::InputReplyToMessage {
-                reply_to_msg_id,
-                top_msg_id: None,
-                reply_to_peer_id: None,
-                quote_text: None,
-                quote_entities: None,
-                quote_offset: None,
-                monoforum_peer_id: None,
-                todo_item_id: None,
-                poll_option: None,
-                quote_rich: None,
-            }
-            .into()
-        });
-
         self.client
             .invoke(&tl::functions::messages::SendInlineBotResult {
                 silent: options.silent,
@@ -160,7 +145,7 @@ impl InlineResult {
                 clear_draft: options.clear_draft,
                 hide_via: options.hide_via,
                 peer: peer.into().into(),
-                reply_to,
+                reply_to: options.reply_to.as_ref().map(ReplyTo::to_raw),
                 random_id: generate_random_id(),
                 query_id: self.query_id,
                 id: self.id().to_string(),

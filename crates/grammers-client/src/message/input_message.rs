@@ -12,6 +12,7 @@ use grammers_tl_types as tl;
 
 use super::input_rich_message::InputRichMessage;
 use super::reply_markup::ReplyMarkup;
+use super::reply_to::ReplyTo;
 use crate::media::{Attribute, Media, Uploaded};
 
 // https://github.com/telegramdesktop/tdesktop/blob/e7fbcce9d9f0a8944eb2c34e74bd01b8776cb891/Telegram/SourceFiles/data/data_scheduled_messages.h#L52
@@ -26,7 +27,7 @@ pub struct InputMessage {
     pub(crate) invert_media: bool,
     pub(crate) link_preview: bool,
     pub(crate) reply_markup: Option<tl::enums::ReplyMarkup>,
-    pub(crate) reply_to: Option<i32>,
+    pub(crate) reply_to: Option<ReplyTo>,
     pub(crate) schedule_date: Option<i32>,
     pub(crate) silent: bool,
     pub(crate) text: String,
@@ -152,8 +153,18 @@ impl InputMessage {
     /// The message identifier to which this message should reply to, if any.
     ///
     /// Otherwise, this message will not be a reply to any other.
+    ///
+    /// See [`InputMessage::reply`] to reply to something else.
     pub fn reply_to(mut self, reply_to: Option<i32>) -> Self {
-        self.reply_to = reply_to;
+        self.reply_to = reply_to.map(ReplyTo::message);
+        self
+    }
+
+    /// What this message replies to, such as a quote, a message of another chat, or a story.
+    ///
+    /// See [`ReplyTo`] for all that's possible. It replaces what [`InputMessage::reply_to`] sets.
+    pub fn reply<R: Into<ReplyTo>>(mut self, reply_to: R) -> Self {
+        self.reply_to = Some(reply_to.into());
         self
     }
 

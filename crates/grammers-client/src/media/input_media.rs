@@ -12,12 +12,13 @@ use grammers_tl_types as tl;
 
 use super::attributes::whole_seconds;
 use super::{Attribute, Media, Uploaded};
+use crate::message::ReplyTo;
 
 /// Media item to be sent as part of an album.
 #[derive(Default)]
 pub struct InputMedia {
     pub(crate) entities: Vec<tl::enums::MessageEntity>,
-    pub(crate) reply_to: Option<i32>,
+    pub(crate) reply_to: Option<ReplyTo>,
     pub(crate) silent: bool,
     pub(crate) caption: String,
     pub media: Option<tl::enums::InputMedia>,
@@ -207,8 +208,19 @@ impl InputMedia {
     /// Otherwise, this album will not be a reply to any other.
     ///
     /// Only the reply_to from the first media is used.
+    ///
+    /// See [`InputMedia::reply`] to reply to something else.
     pub fn reply_to(mut self, reply_to: Option<i32>) -> Self {
-        self.reply_to = reply_to;
+        self.reply_to = reply_to.map(ReplyTo::message);
+        self
+    }
+
+    /// What this album replies to, such as a quote, a message of another chat, or a story.
+    ///
+    /// See [`ReplyTo`] for all that's possible. It replaces what [`InputMedia::reply_to`] sets, and
+    /// is also only used from the first media.
+    pub fn reply<R: Into<ReplyTo>>(mut self, reply_to: R) -> Self {
+        self.reply_to = Some(reply_to.into());
         self
     }
 
