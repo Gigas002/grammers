@@ -636,7 +636,11 @@ impl PtsInfo {
             Theme(_) => None,
             GeoLiveViewed(_) => None,
             LoginToken => None,
-            MessagePollVote(_) => None,
+            MessagePollVote(u) => Some(Self {
+                key: Key::Secondary,
+                pts: u.qts,
+                count: 1,
+            }),
             DialogFilter(_) => None,
             DialogFilterOrder(_) => None,
             DialogFilters => None,
@@ -732,7 +736,11 @@ impl PtsInfo {
             DeleteQuickReply(_) => None,
             QuickReplyMessage(_) => None,
             DeleteQuickReplyMessages(_) => None,
-            BotBusinessConnect(_) => None,
+            BotBusinessConnect(u) => Some(Self {
+                key: Key::Secondary,
+                pts: u.qts,
+                count: 1,
+            }),
             BotNewBusinessMessage(u) => Some(Self {
                 key: Key::Secondary,
                 pts: u.qts,
@@ -746,7 +754,7 @@ impl PtsInfo {
             BotDeleteBusinessMessage(u) => Some(Self {
                 key: Key::Secondary,
                 pts: u.qts,
-                count: u.messages.len() as i32,
+                count: 1, // regardless of how many messages were deleted
             }),
             StarsBalance(_) => None,
             BusinessBotCallbackQuery(_) => None,
@@ -754,9 +762,32 @@ impl PtsInfo {
             BotPurchasedPaidMedia(u) => Some(Self {
                 key: Key::Secondary,
                 pts: u.qts,
-                count: 1, // TODO unsure if 1
+                count: 1,
             }),
             PaidReactionPrivacy(_) => None,
+            ManagedBot(u) => Some(Self {
+                key: Key::Secondary,
+                pts: u.qts,
+                count: 1,
+            }),
+            BotGuestChatQuery(u) => Some(Self {
+                key: Key::Secondary,
+                pts: u.qts,
+                count: 1,
+            }),
+            BotStarsSubscription(u) => Some(Self {
+                key: Key::Secondary,
+                pts: u.qts,
+                count: 1,
+            }),
+            MessageWidgetData(u) => Some(Self {
+                key: match &u.peer {
+                    tl::enums::Peer::Channel(channel) => Key::Channel(channel.channel_id),
+                    _ => Key::Common,
+                },
+                pts: u.pts,
+                count: u.pts_count,
+            }),
             _ => None,
         }
         .filter(|info| info.pts != NO_PTS)

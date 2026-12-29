@@ -978,3 +978,125 @@ fn test_secondary_gap_without_common_state() {
         Some(get_difference(1, 10, 20))
     );
 }
+
+#[test]
+fn test_bot_updates_advance_qts() {
+    reset_time();
+    let peer: tl::enums::Peer = tl::types::PeerUser { user_id: 1 }.into();
+    let message: tl::enums::Message = tl::types::MessageEmpty {
+        id: 1,
+        peer_id: None,
+    }
+    .into();
+    let updates: Vec<tl::enums::Update> = vec![
+        tl::types::UpdateMessagePollVote {
+            poll_id: 1,
+            peer: peer.clone(),
+            options: vec![],
+            positions: vec![],
+            qts: 1,
+        }
+        .into(),
+        tl::types::UpdateBotBusinessConnect {
+            connection: tl::types::BotBusinessConnection {
+                disabled: false,
+                connection_id: String::new(),
+                user_id: 1,
+                dc_id: 2,
+                date: 3,
+                rights: None,
+            }
+            .into(),
+            qts: 2,
+        }
+        .into(),
+        tl::types::UpdateManagedBot {
+            user_id: 1,
+            bot_id: 2,
+            qts: 3,
+        }
+        .into(),
+        tl::types::UpdateBotGuestChatQuery {
+            query_id: 1,
+            message,
+            reference_messages: None,
+            qts: 4,
+        }
+        .into(),
+        tl::types::UpdateBotStarsSubscription {
+            canceled: false,
+            payment_failed: false,
+            restored: false,
+            user_id: 1,
+            payload: vec![],
+            qts: 5,
+        }
+        .into(),
+        // Deletes many messages, but it's still one update.
+        tl::types::UpdateBotDeleteBusinessMessage {
+            connection_id: String::new(),
+            peer: peer.clone(),
+            messages: vec![1, 2, 3],
+            qts: 6,
+        }
+        .into(),
+        bot_stopped(7),
+    ];
+
+    let mut message_boxes = MessageBoxes::new();
+    for (update, qts) in updates.into_iter().zip(1..) {
+        let (received, _, _) = message_boxes
+            .process_updates(UpdatesLike::Updates(
+                tl::types::UpdateShort {
+                    update: update.clone(),
+                    date: 0,
+                }
+                .into(),
+            ))
+            .unwrap();
+        assert_eq!(received.len(), 1, "{update:?} was not processed");
+        assert_eq!(received[0].0, update);
+        assert_eq!(
+            received[0].1.message_box,
+            Some(MessageBox::Secondary { qts })
+        );
+    }
+    assert_eq!(message_boxes.session_state().qts, 7);
+}
+
+#[test]
+fn test_message_widget_data_advances_pts() {
+    reset_time();
+    let widget_data = |peer: tl::enums::Peer, pts| {
+        UpdatesLike::Updates(
+            tl::types::UpdateShort {
+                update: tl::types::UpdateMessageWidgetData {
+                    peer,
+                    msg_id: 1,
+                    public_data: None,
+                    public_data_hash: None,
+                    chat_data: None,
+                    pts,
+                    pts_count: 1,
+                }
+                .into(),
+                date: 0,
+            }
+            .into(),
+        )
+    };
+    let mut message_boxes = MessageBoxes::new();
+    message_boxes
+        .process_updates(widget_data(tl::types::PeerUser { user_id: 1 }.into(), 5))
+        .unwrap();
+    message_boxes
+        .process_updates(widget_data(
+            tl::types::PeerChannel { channel_id: 12 }.into(),
+            6,
+        ))
+        .unwrap();
+
+    let state = message_boxes.session_state();
+    assert_eq!(state.pts, 5);
+    assert_eq!(state.channels, [ChannelState { id: 12, pts: 6 }]);
+}
