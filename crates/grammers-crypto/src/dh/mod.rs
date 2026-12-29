@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 
 /// The prime that Telegram uses, already known to be safe.
 ///
-/// Proving it again takes longer than the rest of the handshake.
+/// Proving it again would take 42 ms for every new authorization key and password.
 const KNOWN_PRIME: U2048 = U2048::from_be_hex(concat!(
     "c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f",
     "48198a0aa7c14058229493d22530f4dbfa336f6e0ac925139543aed44cce7c37",

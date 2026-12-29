@@ -52,7 +52,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - Uploading an empty file, or a stream shorter than its size, is an error, as is downloading a file that ends up incomplete.
 - The ID of photos and documents that have expired is 0, and documents have no name.
 - Parts of files are no longer compressed before uploading them, which took 12 ms for each 512 KiB.
-- Peers are cached in one transaction per response instead of one per peer, and new authorization keys and password sign-ins no longer spend 42 ms proving that Telegram's prime is safe.
+- Peers are cached in one transaction per response instead of one per peer, and password sign-ins no longer spend 42 ms proving that Telegram's prime is safe.
 
 ### Fixed
 

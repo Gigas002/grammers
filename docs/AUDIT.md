@@ -122,7 +122,7 @@ Base and final, on the machine described below, interleaved (`scripts/measure.py
 | ---- | ------- | ------ |
 | Uploads | Every part of a file was compressed at the best level, usually for nothing: 12 ms to make a part of 512 KiB 103 bytes larger. Packing and encrypting the parts of a 64 MiB file: **1.619 s → 147 ms** (median of 10). | Fixed, medium (`0ed920f`) |
 | Caching peers | The client's session stored every peer in its own transaction. 5000 peers in 50 batches in a SQLite file: **163.8 → 23.7 ms** (median of 30). | Fixed, medium (`4c956e7`) |
-| New keys and passwords | Telegram's prime was proven to be safe every time, found by the comparison below. It's now built in, as in TDLib: **41.6 ms → 0.4 µs** (best of 7 rounds of at least 100 ms, as the rest of the cryptography here). | Fixed, low (`27d3165`) |
+| Password sign-ins | Telegram's prime was proven to be safe every time, found by the comparison below. New keys already compared it with a built-in one, and now passwords do too, as in TDLib: **41.6 ms → 0.4 µs** (best of 7 rounds of at least 100 ms, as the rest of the cryptography here). | Fixed, low (`27d3165`) |
 | Downloads | 128 MiB from a server in the same process: 519.4 / 515.9 ms, 9.6 / 12.3 MB of peak RSS, base / final (median of 20). The time is the same; parts now wait in memory for the ones before them, up to a limit. | OK |
 | Start | Opening a session until it's ready to log in: 3.97 / 4.01 ms with a new file, 1.85 / 1.75 ms with an existing one, base / final (median of 30). Unchanged. | OK |
 | Parsing messages | A long message 2000 times (median of 20), base / final: HTML 251.7 / 252.1 ms, Markdown 129.7 / 131.8 ms, Telegram's Markdown 49.3 / 50.6 ms. Up to 3 % slower, for the fixes of §2 and §4. | OK |
