@@ -24,7 +24,7 @@ with Telegram's servers.
 | ---- | ------: | -----: | ------: | -------------: | --: |
 | Logging in and sessions | 32 | | 11 | 2 | 45 |
 | Password and email | 8 | 2 | 11 | | 21 |
-| Account and profile | 14 | | 39 | | 53 |
+| Account and profile | 16 | | 37 | | 53 |
 | Contacts and users | 17 | | 15 | | 32 |
 | Lists of chats, folders and search | 15 | | 30 | | 45 |
 | Sending and editing messages | 21 | 1 | 10 | | 32 |
@@ -47,7 +47,7 @@ with Telegram's servers.
 | Network and proxies | 7 | | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **275** | **9** | **823** | **40** | **1147** |
+| **All** | **277** | **9** | **821** | **40** | **1147** |
 
 ## What has no function
 
@@ -112,7 +112,7 @@ TDLib also does this without being asked, or behind an option:
 | `setUserPrivacySettingRules`, `getUserPrivacySettingRules` | Covered | `Client::set_privacy`, `Client::get_privacy` |
 | `setReadDatePrivacySettings`, `getReadDatePrivacySettings`, `setNewChatPrivacySettings`, `getNewChatPrivacySettings`, `setGiftSettings`, `getArchiveChatListSettings`, `setArchiveChatListSettings` | Covered | `Client::set_global_privacy_settings`, `Client::global_privacy_settings` |
 | `setAccountTtl`, `getAccountTtl`, `deleteAccount`, `setDefaultMessageAutoDeleteTime`, `getDefaultMessageAutoDeleteTime` | Missing → 8 | |
-| `getOption`, `setOption` | Missing → 8 | Those kept by Telegram, such as showing sensitive content; the others are for TDLib |
+| `getOption`, `setOption` | Covered | Those kept by Telegram: `Client::set_online`, `Client::sensitive_content`, `Client::is_notified_of_new_contacts`, `Client::global_privacy_settings` and others to change them (feature `account-settings`); the rest are for TDLib |
 | `sendPhoneNumberCode`, `resendPhoneNumberCode`, `checkPhoneNumberCode` | Missing → 8 | Changing the number, or verifying it |
 | `sendPhoneNumberFirebaseSms`, `reportPhoneNumberCodeMissing`, `reportSimBindingDiagnostics` | Missing → 16 | Only for official apps |
 | `setName`, `setBio`, `setUsername` | Covered | `Client::set_name`, `Client::set_bio`, `Client::set_username` |

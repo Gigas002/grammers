@@ -72,7 +72,7 @@ const NOT_MODIFIED_REASON: &str = "the response is not modified, but no hash was
 pub use account_settings::{
     AuthorizationInfo, CloudPasswordSettings, CloudPasswordState, GlobalPrivacyConfig,
     InputPrivacyRuleSpec, NotificationSound, NotifySettings, NotifyTarget, PrivacyKey, PrivacyRule,
-    ReportOption, ReportOutcome, WebAuthorizationInfo,
+    ReportOption, ReportOutcome, SensitiveContent, WebAuthorizationInfo,
 };
 pub use auth::{LoginToken, PasswordToken, SignInError};
 #[cfg(feature = "auth-extended")]
