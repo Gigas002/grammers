@@ -853,6 +853,35 @@ impl Client {
         )
     }
 
+    /// Leave a group or channel cleanly without touching private DM history.
+    ///
+    /// Uses `channels.leaveChannel` for supergroups/channels and `messages.deleteChatUser`
+    /// with `InputUser::UserSelf` for basic groups. For private user peers, this is a no-op.
+    pub async fn leave_chat<C: Into<PeerRef>>(
+        &self,
+        chat: C,
+        revoke_history: bool,
+    ) -> Result<(), InvocationError> {
+        let chat: PeerRef = chat.into();
+        match chat.id.kind() {
+            PeerKind::Channel => self
+                .invoke(&tl::functions::channels::LeaveChannel {
+                    channel: chat.into(),
+                })
+                .await
+                .map(drop),
+            PeerKind::Chat => self
+                .invoke(&tl::functions::messages::DeleteChatUser {
+                    revoke_history,
+                    chat_id: chat.into(),
+                    user_id: tl::enums::InputUser::UserSelf,
+                })
+                .await
+                .map(drop),
+            PeerKind::User => Ok(()),
+        }
+    }
+
     /// Send a message action (such as typing, uploading photo, or viewing an emoji interaction)
     ///
     /// # Examples

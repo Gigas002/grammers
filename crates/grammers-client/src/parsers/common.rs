@@ -6,32 +6,30 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-#![cfg(any(feature = "markdown", feature = "html"))]
+#![cfg(any(feature = "entities", feature = "markdown", feature = "html"))]
 
+#[cfg(any(feature = "markdown", feature = "html"))]
 use std::cmp::Ordering;
+#[cfg(any(feature = "markdown", feature = "html"))]
 use std::fmt::{self, Write as _};
 
+#[cfg(any(feature = "markdown", feature = "html"))]
 use jiff::Timestamp;
 
 pub const MENTION_URL_PREFIX: &str = "tg://user?id=";
 
-/// The length of a string, according to Telegram.
+/// The length of a string, according to Telegram (UTF-16 code units).
 ///
 /// Telegram considers the length of the string with surrogate pairs.
 pub fn telegram_string_len(string: &str) -> i32 {
     // https://en.wikipedia.org/wiki/Plane_(Unicode)#Overview
-    string.encode_utf16().count() as i32
+    i32::try_from(string.encode_utf16().count()).unwrap_or(i32::MAX)
 }
 
 /// Updates the length of the latest `MessageEntity` inside the specified vector.
 ///
-/// # Examples
-///
-/// ```notrust
-/// let mut vec = Vec::new();
-/// push_entity!(MessageEntityBold(1) => vec);
-/// update_entity_len!(MessageEntityBold(2) => vec);
-/// ```
+/// Safely ignores unmatched closing tags instead of panicking.
+#[cfg(any(feature = "markdown", feature = "html"))]
 macro_rules! update_entity_len {
     ( $ty:ident($end_offset:expr) in $vector:expr ) => {
         let mut remove = false;
@@ -39,23 +37,27 @@ macro_rules! update_entity_len {
         let pos = $vector.iter_mut().rposition(|e| match e {
             tl::enums::MessageEntity::$ty(e) => {
                 if e.length == 0 {
-                    e.length = end_offset - e.offset;
+                    e.length = (end_offset - e.offset).max(0);
+                    remove = e.length == 0;
+                    true
+                } else {
+                    false
                 }
-                remove = e.length == 0;
-                true
             }
             _ => false,
         });
 
-        if remove {
-            $vector.remove(pos.unwrap());
+        if remove && let Some(idx) = pos {
+            $vector.remove(idx);
         }
     };
 }
+#[cfg(any(feature = "markdown", feature = "html"))]
 pub(crate) use update_entity_len;
 
 /// Represents the edge before or after a position.
 /// Note that `After` sorts first, because it must be applied before the next `Before`.
+#[cfg(any(feature = "markdown", feature = "html"))]
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Edge {
     After,
@@ -63,6 +65,7 @@ enum Edge {
 }
 
 /// Represents an insertion position that can be accurately sorted.
+#[cfg(any(feature = "markdown", feature = "html"))]
 #[derive(Debug, PartialEq, Eq)]
 pub struct Position {
     offset: i32,
@@ -71,6 +74,7 @@ pub struct Position {
     part: u8,
 }
 
+#[cfg(any(feature = "markdown", feature = "html"))]
 impl Ord for Position {
     fn cmp(&self, other: &Self) -> Ordering {
         self.offset
@@ -84,6 +88,7 @@ impl Ord for Position {
     }
 }
 
+#[cfg(any(feature = "markdown", feature = "html"))]
 impl PartialOrd for Position {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
@@ -91,6 +96,7 @@ impl PartialOrd for Position {
 }
 
 /// Represents a borrowed or owned segment of text to insert.
+#[cfg(any(feature = "markdown", feature = "html"))]
 #[derive(Debug)]
 pub enum Segment<'a> {
     Fixed(&'static str),
@@ -99,14 +105,18 @@ pub enum Segment<'a> {
     Timestamp(Timestamp),
 }
 
+#[cfg(any(feature = "markdown", feature = "html"))]
 impl<'a> Segment<'a> {
     fn len(&self) -> usize {
         match self {
             Self::Fixed(s) => s.len(),
             Self::String(s) => s.len(),
             Self::Number(n) => {
-                let minus_sign = if *n < 0 { 1 } else { 0 };
-                let digits = n.abs().ilog10() as usize + 1;
+                let minus_sign = usize::from(*n < 0);
+                let digits = n
+                    .unsigned_abs()
+                    .checked_ilog10()
+                    .map_or(1, |d| d as usize + 1);
                 minus_sign + digits
             }
             Self::Timestamp(_) => 25, // "2000-01-01T00:00:00+00:00".len()
@@ -114,34 +124,37 @@ impl<'a> Segment<'a> {
     }
 }
 
+#[cfg(any(feature = "markdown", feature = "html"))]
 impl<'a> fmt::Display for Segment<'a> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Fixed(s) => f.write_str(s),
             Self::String(s) => f.write_str(s),
-            Self::Number(s) => write!(f, "{}", s),
-            Self::Timestamp(t) => write!(f, "{}", t),
+            Self::Number(s) => write!(f, "{s}"),
+            Self::Timestamp(t) => write!(f, "{t}"),
         }
     }
 }
 
 /// Shorthand to create a position with `Edge::Before`.
+#[cfg(any(feature = "markdown", feature = "html"))]
 #[inline(always)]
 pub fn before(index: usize, part: u8, offset: i32) -> Position {
     Position {
         index,
-        offset,
+        offset: offset.max(0),
         edge: Edge::Before,
         part,
     }
 }
 
 /// Shorthand to create a position with `Edge::After`.
+#[cfg(any(feature = "markdown", feature = "html"))]
 #[inline(always)]
 pub fn after(index: usize, part: u8, offset: i32) -> Position {
     Position {
         index,
-        offset,
+        offset: offset.max(0),
         edge: Edge::After,
         part,
     }
@@ -150,54 +163,46 @@ pub fn after(index: usize, part: u8, offset: i32) -> Position {
 /// Inject multiple text segments into a message.
 ///
 /// The insertions do not need to be sorted before-hand, as this method takes care of that.
+/// Offsets are measured in UTF-16 code units; negative offsets clamp to `0`, offsets past
+/// the end append to the tail, and offsets landing mid-surrogate-pair snap to the next valid
+/// character boundary without panicking or corrupting UTF-8.
+#[cfg(any(feature = "markdown", feature = "html"))]
 pub fn inject_into_message<'a, I>(message: &str, insertions: I) -> String
 where
     I: IntoIterator<Item = (Position, Segment<'a>)>,
 {
-    let mut insertions = insertions.into_iter().collect::<Vec<_>>();
+    let mut insertions = insertions
+        .into_iter()
+        .map(|(mut pos, seg)| {
+            if pos.offset < 0 {
+                pos.offset = 0;
+            }
+            (pos, seg)
+        })
+        .collect::<Vec<_>>();
 
-    // Allocate exactly as much as needed, then walk through the UTF-16-encoded message,
-    // applying insertions at the exact position they occur.
     let mut result = String::with_capacity(
         message.len() + insertions.iter().map(|(_, what)| what.len()).sum::<usize>(),
     );
 
     insertions.sort_unstable_by(|(a, _), (b, _)| b.cmp(a)); // sort in reverse so we can pop
 
-    let mut char_buffer = [0u8; 4]; // temporary storage to re-encode chars as utf-8
-    let mut prev_point = None; // temporary storage for utf-16 surrogate pairs
-
-    for (index, point) in message.encode_utf16().enumerate() {
-        loop {
-            match insertions.last() {
-                Some((at, what)) if at.offset as usize == index => {
-                    write!(result, "{}", what).unwrap();
-                    insertions.pop();
-                }
-                _ => break,
+    let mut utf16_pos = 0usize;
+    for ch in message.chars() {
+        while let Some((at, _)) = insertions.last() {
+            if (at.offset as usize) <= utf16_pos {
+                let (_, what) = insertions.pop().expect("checked Some");
+                let _ = write!(result, "{what}");
+            } else {
+                break;
             }
         }
-
-        let c = if let Some(previous) = prev_point.take() {
-            char::decode_utf16([previous, point])
-                .next()
-                .unwrap()
-                .unwrap()
-        } else {
-            match char::decode_utf16([point]).next().unwrap() {
-                Ok(c) => c,
-                Err(unpaired) => {
-                    prev_point = Some(unpaired.unpaired_surrogate());
-                    continue;
-                }
-            }
-        };
-
-        result.push_str(c.encode_utf8(&mut char_buffer));
+        result.push(ch);
+        utf16_pos += ch.len_utf16();
     }
 
     while let Some((_, what)) = insertions.pop() {
-        write!(result, "{}", what).unwrap();
+        let _ = write!(result, "{what}");
     }
 
     result

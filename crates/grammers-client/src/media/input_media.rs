@@ -17,6 +17,7 @@ use super::{Attribute, Media, Uploaded};
 pub struct InputMedia {
     pub(crate) entities: Vec<tl::enums::MessageEntity>,
     pub(crate) reply_to: Option<i32>,
+    pub(crate) silent: bool,
     pub(crate) caption: String,
     pub media: Option<tl::enums::InputMedia>,
     media_ttl: Option<i32>,
@@ -207,6 +208,14 @@ impl InputMedia {
     /// Only the reply_to from the first media is used.
     pub fn reply_to(mut self, reply_to: Option<i32>) -> Self {
         self.reply_to = reply_to;
+        self
+    }
+
+    /// Whether the album should be sent silently (without notification sound).
+    ///
+    /// Only the `silent` flag from the first media item is used.
+    pub fn silent(mut self, silent: bool) -> Self {
+        self.silent = silent;
         self
     }
 

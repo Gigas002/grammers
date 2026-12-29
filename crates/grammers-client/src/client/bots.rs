@@ -19,8 +19,8 @@ const MAX_LIMIT: usize = 50;
 
 /// Item returned by [`Client::inline_query`].
 pub struct InlineResult {
-    client: Client,
-    query_id: i64,
+    pub(crate) client: Client,
+    pub(crate) query_id: i64,
     pub raw: tl::enums::BotInlineResult,
 }
 

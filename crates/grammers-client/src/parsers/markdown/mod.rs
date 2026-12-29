@@ -9,7 +9,7 @@
 #![cfg(feature = "markdown")]
 
 use grammers_tl_types as tl;
-use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use super::common::{
     MENTION_URL_PREFIX, Segment, after, before, inject_into_message, telegram_string_len,
@@ -18,18 +18,44 @@ use super::common::{
 
 /// Parse a message containing CommonMark-flavored markdown into plain text and the list of formatting entities understood by Telegram.
 ///
-/// This is not the same as the markdown understood by Telegram's HTTP Bot API.
+/// Supports `**bold**`, `__strong__`, `*italics*`, `_cursive_`, `~~strike~~`, `||spoiler||`,
+/// `` `code` ``, fenced code blocks, `[links](url)`, `[mentions](tg://user?id=123)`, and
+/// `> blockquotes`. Malformed inputs never panic.
 pub fn parse_markdown_message(message: &str) -> (String, Vec<tl::enums::MessageEntity>) {
     let mut text = String::with_capacity(message.len());
     let mut entities = Vec::new();
 
     let mut offset = 0;
     let length = 0;
-    Parser::new(message).for_each(|event| match event {
-        // text
+    let mut spoiler_open = false;
+    let mut in_code_block = false;
+
+    let options = Options::ENABLE_STRIKETHROUGH;
+    Parser::new_ext(message, options).for_each(|event| match event {
+        // text (also scan for `||spoiler||` delimiters outside code blocks)
         Event::Text(string) => {
-            text.push_str(&string);
-            offset += telegram_string_len(&string);
+            if in_code_block || !string.contains("||") {
+                text.push_str(&string);
+                offset += telegram_string_len(&string);
+            } else {
+                let mut parts = string.split("||").peekable();
+                while let Some(part) = parts.next() {
+                    if !part.is_empty() {
+                        text.push_str(part);
+                        offset += telegram_string_len(part);
+                    }
+                    if parts.peek().is_some() {
+                        if spoiler_open {
+                            update_entity_len!(Spoiler(offset) in entities);
+                            spoiler_open = false;
+                        } else {
+                            entities
+                                .push(tl::types::MessageEntitySpoiler { offset, length: 0 }.into());
+                            spoiler_open = true;
+                        }
+                    }
+                }
+            }
         }
 
         // `code`
@@ -56,10 +82,35 @@ pub fn parse_markdown_message(message: &str) -> (String, Vec<tl::enums::MessageE
             update_entity_len!(Italic(offset) in entities);
         }
 
+        // ~~strikethrough~~
+        Event::Start(Tag::Strikethrough) => {
+            entities.push(tl::types::MessageEntityStrike { offset, length }.into());
+        }
+        Event::End(TagEnd::Strikethrough) => {
+            update_entity_len!(Strike(offset) in entities);
+        }
+
+        // > blockquote
+        Event::Start(Tag::BlockQuote(_)) => {
+            entities.push(
+                tl::types::MessageEntityBlockquote {
+                    offset,
+                    length,
+                    collapsed: false,
+                }
+                .into(),
+            );
+        }
+        Event::End(TagEnd::BlockQuote(_)) => {
+            let trimmed_end = telegram_string_len(text.trim_end());
+            update_entity_len!(Blockquote(trimmed_end) in entities);
+        }
+
         // [text link](https://example.com) or [user mention](tg://user?id=12345678)
         Event::Start(Tag::Link { dest_url, .. }) => {
-            if let Some(id_str) = dest_url.strip_prefix(MENTION_URL_PREFIX) {
-                let user_id = id_str.parse::<i64>().unwrap();
+            if let Some(id_str) = dest_url.strip_prefix(MENTION_URL_PREFIX)
+                && let Ok(user_id) = id_str.parse::<i64>()
+            {
                 entities.push(
                     tl::types::MessageEntityMentionName {
                         offset,
@@ -84,8 +135,8 @@ pub fn parse_markdown_message(message: &str) -> (String, Vec<tl::enums::MessageE
                 .iter()
                 .rev()
                 .find_map(|e| match e {
-                    tl::enums::MessageEntity::MentionName(_) => Some(true),
-                    tl::enums::MessageEntity::TextUrl(_) => Some(false),
+                    tl::enums::MessageEntity::MentionName(m) if m.length == 0 => Some(true),
+                    tl::enums::MessageEntity::TextUrl(u) if u.length == 0 => Some(false),
                     _ => None,
                 })
                 .unwrap_or(false);
@@ -99,11 +150,11 @@ pub fn parse_markdown_message(message: &str) -> (String, Vec<tl::enums::MessageE
 
         // ```lang\npre```
         Event::Start(Tag::CodeBlock(kind)) => {
+            in_code_block = true;
             let lang = match kind {
                 CodeBlockKind::Indented => "".to_string(),
                 CodeBlockKind::Fenced(lang) => lang.to_string(),
-            }
-            .to_string();
+            };
 
             entities.push(
                 tl::types::MessageEntityPre {
@@ -115,6 +166,7 @@ pub fn parse_markdown_message(message: &str) -> (String, Vec<tl::enums::MessageE
             );
         }
         Event::End(TagEnd::CodeBlock) => {
+            in_code_block = false;
             update_entity_len!(Pre(offset) in entities);
         }
         // "\\\n"
@@ -130,21 +182,25 @@ pub fn parse_markdown_message(message: &str) -> (String, Vec<tl::enums::MessageE
         _ => {}
     });
 
+    // Drop any unclosed spoiler marker (length == 0)
+    if spoiler_open {
+        entities.retain(|e| !matches!(e, tl::enums::MessageEntity::Spoiler(s) if s.length == 0));
+    }
+
     text.truncate(text.trim_end().len());
     (text, entities)
 }
 
 /// Combine plain text and the list of formatting entities understood by Telegram into CommonMark-compliant markdown.
 pub fn generate_markdown_message(message: &str, entities: &[tl::enums::MessageEntity]) -> String {
-    // Getting this wrong isn't the end of the world so the wildcard pattern is used
-    // (but it would still be a shame for it to be wrong).
+    use tl::enums::MessageEntity as ME;
+
     let mut insertions = Vec::with_capacity(
         entities
             .iter()
             .map(|entity| match entity {
-                ME::Bold(_) => 2,
-                ME::Italic(_) => 2,
-                ME::Code(_) => 2,
+                ME::Bold(_) | ME::Italic(_) | ME::Code(_) | ME::Strike(_) | ME::Spoiler(_) => 2,
+                ME::Blockquote(_) => 1,
                 ME::Pre(e) => {
                     if e.language.is_empty() {
                         2
@@ -152,13 +208,12 @@ pub fn generate_markdown_message(message: &str, entities: &[tl::enums::MessageEn
                         4
                     }
                 }
-                ME::TextUrl(_) => 4,
-                ME::MentionName(_) => 4,
+                ME::TextUrl(_) | ME::MentionName(_) => 4,
                 _ => 0,
             })
             .sum(),
     );
-    use tl::enums::MessageEntity as ME;
+
     entities
         .iter()
         .enumerate()
@@ -211,10 +266,18 @@ pub fn generate_markdown_message(message: &str, entities: &[tl::enums::MessageEn
             ME::Phone(_) => {}
             ME::Cashtag(_) => {}
             ME::Underline(_) => {}
-            ME::Strike(_) => {}
-            ME::Blockquote(_) => {}
+            ME::Strike(e) => {
+                insertions.push((before(i, 0, e.offset), Segment::Fixed("~~")));
+                insertions.push((after(i, 0, e.offset + e.length), Segment::Fixed("~~")));
+            }
+            ME::Blockquote(e) => {
+                insertions.push((before(i, 0, e.offset), Segment::Fixed("> ")));
+            }
             ME::BankCard(_) => {}
-            ME::Spoiler(_) => {}
+            ME::Spoiler(e) => {
+                insertions.push((before(i, 0, e.offset), Segment::Fixed("||")));
+                insertions.push((after(i, 0, e.offset + e.length), Segment::Fixed("||")));
+            }
             ME::CustomEmoji(_) => {}
             ME::FormattedDate(_) => {}
             ME::DiffInsert(_) => {}

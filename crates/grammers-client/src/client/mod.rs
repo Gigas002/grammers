@@ -8,27 +8,85 @@
 
 //! Contains client-specific configuration and types.
 
+#[cfg(feature = "account-settings")]
+mod account_settings;
 mod auth;
+#[cfg(feature = "auth-extended")]
+mod auth_extended;
 mod bots;
+#[cfg(feature = "bots-extended")]
+mod bots_extended;
 mod chats;
 #[allow(clippy::module_inception)]
 mod client;
+#[cfg(feature = "contacts")]
+mod contacts;
 mod dialogs;
 mod files;
+#[cfg(feature = "folders")]
+mod folders;
+#[cfg(feature = "inline-bots")]
+mod inline_bots;
 mod iter_buffer;
 mod messages;
 mod net;
+#[cfg(feature = "peer-admin")]
+mod peer_admin;
+#[cfg(feature = "polls")]
+mod polls;
+#[cfg(feature = "reactions")]
+mod reactions;
+#[cfg(feature = "scheduling")]
+mod scheduling;
+#[cfg(feature = "stickers")]
+mod stickers;
+#[cfg(feature = "topics")]
+mod topics;
 mod updates;
 
+#[cfg(feature = "account-settings")]
+pub use account_settings::{
+    AuthorizationInfo, CloudPasswordSettings, CloudPasswordState, GlobalPrivacyConfig,
+    InputPrivacyRuleSpec, NotifySettings, NotifyTarget, PrivacyKey, PrivacyRule, ReportOption,
+    ReportOutcome, WebAuthorizationInfo,
+};
 pub use auth::{LoginToken, PasswordToken, SignInError};
+#[cfg(feature = "auth-extended")]
+pub use auth_extended::{
+    EmailVerifyPurpose, EmailVerifyResult, NearestDcInfo, QrLoginState, QrLoginToken,
+    SentEmailCodeInfo,
+};
 pub use bots::{InlineResult, InlineResultIter};
+#[cfg(feature = "bots-extended")]
+pub use bots_extended::{BotCallbackAnswerInfo, BotCommandInfo, extract_bot_commands};
 pub use chats::{ParticipantIter, ParticipantPermissions, ProfilePhotoIter};
 pub(crate) use client::ClientInner;
 pub use client::{Client, ClientConfiguration};
+#[cfg(feature = "contacts")]
+pub use contacts::{ContactEntry, ImportedContactsResult, NewContact};
 pub use dialogs::DialogIter;
 pub use files::DownloadIter;
 #[cfg(feature = "transfers")]
 pub use files::{FileReferenceRefresher, TransferCancel, TransferProgress, UploadOptions};
+#[cfg(feature = "folders")]
+pub use folders::{ChatlistInviteInfo, DialogFolder, ExportedChatlistInfo, SavedDialogSummary};
+#[cfg(feature = "inline-bots")]
+pub use inline_bots::{InlineResultKind, InlineSendOptions, classify_inline_result};
 pub use iter_buffer::IterBuffer;
 pub use messages::{GlobalSearchIter, MessageIter, SearchIter};
+#[cfg(feature = "peer-admin")]
+pub use peer_admin::{AdminLogEventInfo, ChatInviteImporterInfo, ExportedInviteInfo};
+#[cfg(feature = "polls")]
+pub use polls::{NewPoll, NewTodoList, PollVoteEntry, PollVotesPage};
+#[cfg(feature = "reactions")]
+pub use reactions::{
+    AvailableReactionInfo, ChatAvailableReactions, MessagePeerReactionInfo, MessageReactionsPage,
+    ReactionKind, merge_chosen_reactions,
+};
+#[cfg(feature = "scheduling")]
+pub use scheduling::ScheduleTime;
+#[cfg(feature = "stickers")]
+pub use stickers::{StickerItem, StickerSetContents, StickerSetSelector, StickerSetSummary};
+#[cfg(feature = "topics")]
+pub use topics::{ForumTopicInfo, ForumTopicsPage};
 pub use updates::UpdateStream;
