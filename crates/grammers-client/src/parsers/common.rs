@@ -8,9 +8,9 @@
 
 #![cfg(any(feature = "entities", feature = "markdown", feature = "html"))]
 
-#[cfg(any(feature = "markdown", feature = "html"))]
+#[cfg(feature = "html")]
 use std::cmp::Ordering;
-#[cfg(any(feature = "markdown", feature = "html"))]
+#[cfg(feature = "html")]
 use std::fmt::{self, Write as _};
 
 #[cfg(feature = "html")]
@@ -57,7 +57,7 @@ pub(crate) use update_entity_len;
 
 /// Represents the edge before or after a position.
 /// Note that `After` sorts first, because it must be applied before the next `Before`.
-#[cfg(any(feature = "markdown", feature = "html"))]
+#[cfg(feature = "html")]
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Edge {
     After,
@@ -65,7 +65,7 @@ enum Edge {
 }
 
 /// Represents an insertion position that can be accurately sorted.
-#[cfg(any(feature = "markdown", feature = "html"))]
+#[cfg(feature = "html")]
 #[derive(Debug, PartialEq, Eq)]
 pub struct Position {
     offset: i32,
@@ -74,7 +74,7 @@ pub struct Position {
     part: u8,
 }
 
-#[cfg(any(feature = "markdown", feature = "html"))]
+#[cfg(feature = "html")]
 impl Ord for Position {
     fn cmp(&self, other: &Self) -> Ordering {
         self.offset
@@ -88,7 +88,7 @@ impl Ord for Position {
     }
 }
 
-#[cfg(any(feature = "markdown", feature = "html"))]
+#[cfg(feature = "html")]
 impl PartialOrd for Position {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
@@ -96,28 +96,21 @@ impl PartialOrd for Position {
 }
 
 /// Represents a borrowed or owned segment of text to insert.
-#[cfg(any(feature = "markdown", feature = "html"))]
+#[cfg(feature = "html")]
 #[derive(Debug)]
 pub enum Segment<'a> {
     Fixed(&'static str),
-    #[cfg(feature = "markdown")]
-    String(&'a str),
     /// The value of an HTML attribute.
-    #[cfg(feature = "html")]
     Attribute(&'a str),
     Number(i64),
-    #[cfg(feature = "html")]
     Timestamp(Timestamp),
 }
 
-#[cfg(any(feature = "markdown", feature = "html"))]
+#[cfg(feature = "html")]
 impl<'a> Segment<'a> {
     fn len(&self) -> usize {
         match self {
             Self::Fixed(s) => s.len(),
-            #[cfg(feature = "markdown")]
-            Self::String(s) => s.len(),
-            #[cfg(feature = "html")]
             Self::Attribute(s) => s.len(),
             Self::Number(n) => {
                 let minus_sign = usize::from(*n < 0);
@@ -127,33 +120,28 @@ impl<'a> Segment<'a> {
                     .map_or(1, |d| d as usize + 1);
                 minus_sign + digits
             }
-            #[cfg(feature = "html")]
             Self::Timestamp(_) => 25, // "2000-01-01T00:00:00+00:00".len()
         }
     }
 }
 
-#[cfg(any(feature = "markdown", feature = "html"))]
+#[cfg(feature = "html")]
 impl<'a> fmt::Display for Segment<'a> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Fixed(s) => f.write_str(s),
-            #[cfg(feature = "markdown")]
-            Self::String(s) => f.write_str(s),
-            #[cfg(feature = "html")]
             Self::Attribute(s) => s.chars().try_for_each(|ch| match escape_html(ch) {
                 Some(escaped) => f.write_str(escaped),
                 None => f.write_char(ch),
             }),
             Self::Number(s) => write!(f, "{s}"),
-            #[cfg(feature = "html")]
             Self::Timestamp(t) => write!(f, "{t}"),
         }
     }
 }
 
 /// Shorthand to create a position with `Edge::Before`.
-#[cfg(any(feature = "markdown", feature = "html"))]
+#[cfg(feature = "html")]
 #[inline(always)]
 pub fn before(index: usize, part: u8, offset: i32) -> Position {
     Position {
@@ -165,7 +153,7 @@ pub fn before(index: usize, part: u8, offset: i32) -> Position {
 }
 
 /// Shorthand to create a position with `Edge::After`.
-#[cfg(any(feature = "markdown", feature = "html"))]
+#[cfg(feature = "html")]
 #[inline(always)]
 pub fn after(index: usize, part: u8, offset: i32) -> Position {
     Position {
@@ -195,7 +183,7 @@ pub fn escape_html(ch: char) -> Option<&'static str> {
 /// Offsets are measured in UTF-16 code units; negative offsets clamp to `0`, offsets past
 /// the end append to the tail, and offsets landing mid-surrogate-pair snap to the next valid
 /// character boundary without panicking or corrupting UTF-8.
-#[cfg(any(feature = "markdown", feature = "html"))]
+#[cfg(feature = "html")]
 pub fn inject_into_message<'a, I>(
     message: &str,
     insertions: I,

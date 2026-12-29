@@ -229,7 +229,8 @@ nothing here contacts Telegram.
 - **Banned channels in the lists of participants.** `Participant` always had a user, so
   they were skipped with a warning. Returning them changes a public type. Done since the audit.
 - **Text in generated Markdown is not escaped.** Unlike with HTML, there's no harm beyond the
-  format, and escaping everything makes ordinary messages harder to read.
+  format, and escaping everything makes ordinary messages harder to read. Done since the audit,
+  only in the messages that need it.
 - **Encryption keys from passphrases.** Encrypted sessions derived the key with SHA-256, which
   is fine for random keys and weak for passwords. A slow function is a new dependency and a
   new format. Done since the audit.

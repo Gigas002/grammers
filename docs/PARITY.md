@@ -29,7 +29,7 @@ with Telegram's servers.
 | Lists of chats, folders and search | 11 | | 34 | | 45 |
 | Sending and editing messages | 19 | 1 | 12 | | 32 |
 | Reading messages | 22 | 2 | 42 | | 66 |
-| Text | 2 | 1 | 2 | 10 | 15 |
+| Text | 3 | | 2 | 10 | 15 |
 | Reactions, polls and checklists | 10 | | 15 | | 25 |
 | Topics | 9 | | 26 | | 35 |
 | Groups and channels | 31 | | 59 | | 90 |
@@ -47,7 +47,7 @@ with Telegram's servers.
 | Network and proxies | 1 | 6 | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **242** | **18** | **847** | **40** | **1147** |
+| **All** | **243** | **17** | **847** | **40** | **1147** |
 
 ## What has no function
 
@@ -205,7 +205,7 @@ TDLib also does this without being asked, or behind an option:
 | ------------------ | ------ | ------------------------ |
 | `parseTextEntities` | Covered | `parse_html_message`, `parse_markdown_message` |
 | `parseMarkdown` | Covered | `parse_telegram_markdown` |
-| `getMarkdownText` | Partly → 2 | `generate_markdown_message`; what looks like formatting in the text isn't escaped |
+| `getMarkdownText` | Covered | `generate_markdown_message`, which also escapes what looks like formatting |
 | `getTextEntities` | Missing → 6 | Mentions, links and others found without asking Telegram |
 | `searchQuote` | Missing → 2 | Where a quote is in a text that was edited |
 | `getTextEmojiRanges`, `getCountryFlagEmoji`, `getFileMimeType`, `getFileExtension`, `cleanFileName`, `searchStringsByPrefix`, `getSuggestedFileName` | Not applicable | Helpers for languages without such libraries; `mime_guess` is a feature here |
