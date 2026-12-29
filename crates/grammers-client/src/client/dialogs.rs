@@ -105,13 +105,18 @@ impl DialogIter {
         }
 
         self.buffer.extend(
-            dialogs
-                .into_iter()
-                .map(|dialog| Dialog::new(&self.client, dialog, &mut messages, peers.handle())),
+            dialogs.into_iter().filter_map(|dialog| {
+                Dialog::new(&self.client, dialog, &mut messages, peers.handle())
+            }),
         );
 
+        if self.buffer.is_empty() {
+            // There's nothing to continue from.
+            self.last_chunk = true;
+        }
+
         // Don't bother updating offsets if this is the last time stuff has to be fetched.
-        if !self.last_chunk && !self.buffer.is_empty() {
+        if !self.last_chunk {
             self.request.exclude_pinned = true;
             if let Some(last_message) = self
                 .buffer

@@ -284,3 +284,69 @@ async fn participants_that_are_not_users_are_skipped() {
             .collect::<Vec<_>>()
     );
 }
+
+fn dialog(peer: PeerId, pts: Option<i32>) -> tl::enums::Dialog {
+    let mut settings = tl::types::PeerNotifySettings::CONSTRUCTOR_ID.to_bytes();
+    settings.extend([0; 4]); // flags
+    tl::types::Dialog {
+        pinned: false,
+        unread_mark: false,
+        view_forum_as_messages: false,
+        spam: false,
+        peer: peer.into(),
+        top_message: 1,
+        read_inbox_max_id: 0,
+        read_outbox_max_id: 0,
+        unread_count: 0,
+        unread_mentions_count: 0,
+        unread_reactions_count: 0,
+        unread_poll_votes_count: 0,
+        notify_settings: tl::enums::PeerNotifySettings::from_bytes(&settings).unwrap(),
+        pts,
+        draft: None,
+        folder_id: None,
+        ttl_period: None,
+    }
+    .into()
+}
+
+fn dialogs(
+    dialogs: Vec<tl::enums::Dialog>,
+    messages: Vec<tl::enums::Message>,
+    chats: Vec<tl::enums::Chat>,
+    users: Vec<tl::enums::User>,
+) -> test_server::Answer {
+    let dialogs: tl::enums::messages::Dialogs = tl::types::messages::Dialogs {
+        topics: None,
+        dialogs,
+        messages,
+        chats,
+        users,
+    }
+    .into();
+    Ok(dialogs.to_bytes())
+}
+
+#[tokio::test]
+async fn dialogs_without_information_of_the_peer_do_not_panic() {
+    let unknown = PeerId::user_unchecked(1);
+    let without_hash = PeerId::user_unchecked(2);
+    let client = test_server::client(move |_, _| {
+        dialogs(
+            vec![dialog(unknown, None), dialog(without_hash, None)],
+            vec![
+                message(1, unknown, 1, "a"),
+                message(1, without_hash, 1, "b"),
+            ],
+            vec![],
+            vec![user(2)],
+        )
+    })
+    .await;
+
+    let mut dialogs = client.iter_dialogs();
+    let dialog = dialogs.next().await.unwrap().unwrap();
+    assert_eq!(dialog.peer_ref().id, without_hash);
+    assert_eq!(dialog.last_message.unwrap().text(), "b");
+    assert!(dialogs.next().await.unwrap().is_none());
+}
