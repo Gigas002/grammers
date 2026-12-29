@@ -30,6 +30,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - `grammers-client` (opt-in `folders`, `topics`, `contacts`, `scheduling` Cargo features + `Client::leave_chat`): chat folders & shareable chatlists, Saved Messages sub-dialogs, forum topics CRUD & pagination, contacts management, scheduled message management, and safe group/channel `leave_chat`.
 - `grammers-client` (opt-in `polls`, `bots-extended`, `peer-admin` Cargo features): polls/quizzes/votes & Layer 238 to-do lists, `/start` deep links/bot commands/callback answers, and group/channel creation, administration, invite links, join requests, and admin log.
 - `grammers-client` (opt-in `translate`, `transcribe`, `passkeys`, `calls`, `stories` Cargo features): message/text translation with tone & peer toggle, voice/video-note audio transcription & rating, WebAuthn passkey login/registration/management, 1:1 & group/conference call signaling (`phone.*`, including `tde2e` join/chain-block hooks), and Telegram Stories reading, reacting, publishing, editing, stealth mode, viewer lists, and albums.
+- `ConnectionParams::connect_timeout` (30 seconds by default), which also covers the handshake.
+- `grammers-crypto`: `two_factor_auth::generate_a`, for the secret exponent of `calculate_2fa`.
+- `DialogFolder::{title_entities, title_noanimate, has_my_invites}` and `GlobalPrivacyConfig::disallowed_gifts`, so that editing one of them does not reset these.
 
 ### Changed
 
@@ -41,6 +44,15 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - Made `os_info`, `locate-locale`, and `mime_guess` optional Cargo features.
 - `grammers-tl-types`: upgraded Telegram MTProto API schema (`api.tl`) to Layer 238 (`updateChannelTooLong#97926e24`, `walletStakingInfo#d90a0d4a`).
 - Enforced workspace-wide `unsafe_code = "forbid"`.
+- **Breaking**: `grammers_crypto::factorize` and `two_factor_auth::calculate_2fa` return an `Option`: `None` if the server's numbers aren't valid.
+- **Breaking**: new error variants: `authentication::Error::InvalidPq`, `DeserializeError::BadPadding`, and `UnsupportedVersion` in the errors of the SQLite and Turso sessions, for databases of newer versions.
+- **Breaking**: `Message::refetch` takes `&mut self`.
+- **Breaking**: `GlobalPrivacyConfig` is no longer `Eq`, and it and `DialogFolder` have new public fields.
+- Transport errors are always `InvocationError::Transport`, and the value of an RPC error is only taken from a whole number in its name (`FLOOD_WAIT_31`, but not `2FA_CONFIRM_WAIT_300`'s 2).
+- Uploading an empty file, or a stream shorter than its size, is an error, as is downloading a file that ends up incomplete.
+- The ID of photos and documents that have expired is 0, and documents have no name.
+- Parts of files are no longer compressed before uploading them, which took 12 ms for each 512 KiB.
+- Peers are cached in one transaction per response instead of one per peer, and new authorization keys and password sign-ins no longer spend 42 ms proving that Telegram's prime is safe.
 
 ### Fixed
 
@@ -49,6 +61,31 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - Redacted `DcOption::auth_key` and `ServerAddr::Proxied` in `fmt::Debug`.
 - Fixed `ChannelKind::Community` decoding in SQL session storages.
 - Fixed parser panics in `grammers-client` Markdown/HTML helpers on invalid `tg://user?id=` links, `user_id == 0` / `i64::MIN`, unmatched closing tags, and mid-surrogate/negative UTF-16 entity offsets.
+- A new authorization key is generated when Telegram no longer knows the one in the session. Every request failed before.
+- A datacenter that does not answer no longer blocks the requests to the others, and connections that stopped working are noticed in two minutes at most.
+- Requests waiting in a connection that fails get its error, so they are retried.
+- Answers of 1 MiB, invalid requests given to `raw_invoke_in_dc`, very short answers, and datacenters with addresses that aren't an IP no longer stop the sender pool.
+- Abridged connections (MTProto proxies with 16-byte secrets) no longer close with half of the authorization keys, and Intermediate ones no longer panic when a packet arrives in several pieces.
+- The new address of a datacenter is kept after connecting to it.
+- Updates are no longer lost: in the last difference of a channel, in the difference of an account (`qts` updates of bots), after `updateChannelTooLong`, when iterating dialogs, when `UpdateStream::next` is cancelled before the first state is known, or when the home connection closes while the updates channel is full.
+- Poll votes, business connections and other rare updates no longer cause gaps, and a gap in the first updates of a bot no longer panics.
+- `RequestScheduler` no longer loses a slot when a request that is waiting is cancelled.
+- Proxy usernames and passwords with special characters work in `ProxyPool`.
+- Sessions know which user is logged in after changing accounts, and `Session::peer_ref` returns its real ID. Messages can be sent to and found in the chat with yourself.
+- SQLite and Turso sessions keep the access hash of peers that are repeated in a response, and can be opened after an interrupted migration.
+- `DownloadIter` continues after an error or a cancellation instead of ending as if the file was complete, and downloads no longer repeat a request forever after signing out.
+- Resumed downloads, byte ranges, and unusual chunk sizes no longer cross blocks of 1 MiB, which Telegram rejects.
+- Uploads from a stream longer than the size send exactly that size.
+- Global searches no longer end after the first page or start again, and searches in a chat no longer skip messages of the same second.
+- `Message::refetch` works instead of always panicking.
+- Polls with a solution, edits of only the caption of a story, and joining calls with a public key are valid requests.
+- Forwarded messages and albums are returned in their place, and albums keep spoilers, video covers and timestamps.
+- Changing a folder or the privacy settings no longer removes what wasn't changed.
+- `User::bot_supports_chats` returned the opposite.
+- Markdown messages keep their line breaks, list markers and text that looks like HTML.
+- Rich messages are sent when editing, results of inline queries end, bans of many years don't end in the past, and the SVG outlines of stickers are valid.
+- Many panics are now errors, or skip what isn't known: banned channels in the list of participants, dialogs without information, expired media, sign-ins that need a payment, messages that no longer exist, and unexpected responses.
+- `grammers-tl-parser` no longer panics on comments with non-ASCII characters.
 
 ### Removed
 
@@ -57,3 +94,10 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 ### Security
 
 - Resolved GitHub CodeQL code-scanning alerts: explicit `permissions: contents: read` on all workflows, removed 2FA password hint logging from client examples, and replaced zero-initialized key/IV buffers in `grammers-crypto::calc_key` with `std::array::from_fn`.
+- The HTML generated from messages is escaped. Before, anyone could add tags to it.
+- Repeated, badly padded or misnumbered messages are not processed, as the MTProto security guidelines require.
+- Handshake answers that nothing authenticates can no longer crash or hang the client.
+- The password check (SRP) rejects unsafe values and uses a secret generated by the client, not by the server.
+- `TursoSession` no longer leaves authorization keys and access hashes in the file after encrypting it or changing its key.
+- The authorization key is not shown in the `Debug` of `authentication::Finished`.
+- Limits for nested containers, packed data and nested Markdown, which could overflow the stack or use a lot of memory.
