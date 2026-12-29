@@ -987,6 +987,7 @@ version = "0.13.0"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "grammers-crypto",
  "grammers-mtproto",
  "grammers-session",
  "grammers-tl-types",

@@ -54,6 +54,7 @@ pub struct ConnectionParams {
     /// - `socks5://[username:password@]host:port` (and `socks5h://`)
     /// - `http://[username:password@]host:port` (HTTP `CONNECT` tunnel)
     /// - `mtproto://secret@host:port`, `mtproxy://host:port?secret=...`, `tg://proxy?server=...&port=...&secret=...`
+    ///   (the connections imitate TLS if the secret starts with `ee`, and then the clock has to be right)
     ///
     /// Both a host and port must be provided. If a domain is used for the host, its address will be looked up,
     /// and the first IP address found will be used.

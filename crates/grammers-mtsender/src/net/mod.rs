@@ -7,6 +7,8 @@
 // except according to those terms.
 
 #[cfg(feature = "proxy")]
+pub(crate) mod fake_tls;
+#[cfg(feature = "proxy")]
 pub(crate) mod http_connect;
 #[cfg(feature = "proxy")]
 pub(crate) mod mtproxy;
@@ -16,7 +18,7 @@ mod tcp;
 
 use std::fmt;
 
-pub use tcp::NetStream;
+pub(crate) use tcp::NetStream;
 
 /// Represents a socket address which may be proxied.
 #[derive(Clone)]

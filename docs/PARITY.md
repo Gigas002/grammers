@@ -392,7 +392,7 @@ TDLib also does this without being asked, or behind an option:
 
 | Functions of TDLib | Status | Here, or what is missing |
 | ------------------ | ------ | ------------------------ |
-| `addProxy`, `editProxy`, `enableProxy`, `disableProxy`, `removeProxy`, `getProxies` | Partly → 2 | `ConnectionParams::proxy_url`, `ProxyPool::new`; without proxies that imitate TLS (secrets that start with `ee`) |
+| `addProxy`, `editProxy`, `enableProxy`, `disableProxy`, `removeProxy`, `getProxies` | Partly → 2 | `ConnectionParams::proxy_url`, `ProxyPool::new`; can't be changed while connected |
 | `pingProxy` | Covered | `ping_proxy` |
 | `processWebProxyCarrierMessage`, `reportWebProxyCarrierError` | Missing → 16 | Proxies that are a web page |
 

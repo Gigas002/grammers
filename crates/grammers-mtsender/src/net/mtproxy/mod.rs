@@ -9,34 +9,45 @@
 //! MTProto proxy URL parsing and obfuscated transport construction.
 //!
 //! Supports `mtproto://`, `mtproxy://`, `mtp://`, and `tg://proxy?server=...&port=...&secret=...`
-//! URLs with standard 16-byte secrets (abridged obfuscated transport) and `dd`-prefixed
-//! 17-byte secrets (padded-intermediate obfuscated transport).
+//! URLs with standard 16-byte secrets (abridged obfuscated transport), and the ones that start with
+//! `dd` (padded-intermediate obfuscated transport) or with `ee` (the same, in a connection that
+//! imitates TLS), which also have the domain of a website.
 
 use std::fmt;
 use std::io::{self, ErrorKind};
 
 use base64::{Engine as _, engine::general_purpose};
+use grammers_mtproto::transport::fake_tls::MAX_DOMAIN_LEN;
 use grammers_mtproto::transport::{Abridged, Obfuscated, PaddedIntermediate, Transport};
 use url::{Host, Url};
 
 #[derive(Clone)]
 pub(crate) struct MtProxySecret {
     pub(crate) key: [u8; 16],
-    pub(crate) padded: bool,
+    kind: SecretKind,
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SecretKind {
+    Plain,
+    /// The packets have a random length. It starts with `dd`.
+    Padded,
+    /// The packets are also in records of TLS, for the domain of a website. It starts with `ee`.
+    FakeTls(Vec<u8>),
+}
+
+/// The longest one, before encoding it.
+const MAX_SECRET_LEN: usize = 17 + MAX_DOMAIN_LEN;
 
 impl fmt::Debug for MtProxySecret {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("MtProxySecret")
-            .field("padded", &self.padded)
-            .field("key", &"[REDACTED]")
-            .finish()
+        f.write_str("MtProxySecret([REDACTED])")
     }
 }
 
 impl MtProxySecret {
     pub(crate) fn parse(encoded: &str) -> io::Result<Self> {
-        if encoded.len() > 256 {
+        if encoded.len() > 2 * MAX_SECRET_LEN {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
                 "MTProto proxy secret is too long",
@@ -51,20 +62,45 @@ impl MtProxySecret {
                 io::Error::new(ErrorKind::InvalidInput, "invalid MTProto proxy secret")
             })?;
 
-        match decoded.as_slice() {
-            key if key.len() == 16 => Ok(Self {
-                key: key.try_into().unwrap(),
-                padded: false,
-            }),
-            [0xdd, key @ ..] if key.len() == 16 => Ok(Self {
-                key: key.try_into().unwrap(),
-                padded: true,
-            }),
-            _ => Err(io::Error::new(
+        let (kind, key) = match decoded.as_slice() {
+            key if key.len() == 16 => (SecretKind::Plain, key),
+            [0xdd, key @ ..] => (SecretKind::Padded, key),
+            [0xee, rest @ ..] if (17..=16 + MAX_DOMAIN_LEN).contains(&rest.len()) => {
+                let (key, domain) = rest.split_at(16);
+                (SecretKind::FakeTls(domain.to_vec()), key)
+            }
+            _ => (SecretKind::Plain, &[][..]),
+        };
+        let key = key.try_into().map_err(|_| {
+            io::Error::new(
                 ErrorKind::InvalidInput,
-                "unsupported MTProto proxy secret format (expected 16-byte or dd-prefixed 17-byte secret)",
-            )),
+                "unsupported MTProto proxy secret (expected 16 bytes, which can be after dd, or between ee and a domain)",
+            )
+        })?;
+        Ok(Self { key, kind })
+    }
+
+    /// The domain of the website to imitate, if any.
+    pub(crate) fn domain(&self) -> Option<&[u8]> {
+        match &self.kind {
+            SecretKind::FakeTls(domain) => Some(domain),
+            SecretKind::Plain | SecretKind::Padded => None,
         }
+    }
+
+    /// The opposite of [`Self::parse`].
+    pub(crate) fn to_hex(&self) -> String {
+        let (prefix, domain): (&[u8], &[u8]) = match &self.kind {
+            SecretKind::Plain => (&[], &[]),
+            SecretKind::Padded => (&[0xdd], &[]),
+            SecretKind::FakeTls(domain) => (&[0xee], domain),
+        };
+        let mut hex = String::new();
+        for byte in prefix.iter().chain(&self.key).chain(domain) {
+            use fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+        }
+        hex
     }
 }
 
@@ -102,19 +138,17 @@ impl MtProxySpec {
                 "MTProto proxy DC id must be non-zero",
             ));
         }
-        if self.secret.padded {
-            Ok(Box::new(Obfuscated::with_secret(
+        let key = &self.secret.key;
+        Ok(match self.secret.kind {
+            SecretKind::Plain => {
+                Box::new(Obfuscated::with_secret(Abridged::new(), key, Some(dc_id)))
+            }
+            SecretKind::Padded | SecretKind::FakeTls(_) => Box::new(Obfuscated::with_secret(
                 PaddedIntermediate::new(),
-                &self.secret.key,
+                key,
                 Some(dc_id),
-            )))
-        } else {
-            Ok(Box::new(Obfuscated::with_secret(
-                Abridged::new(),
-                &self.secret.key,
-                Some(dc_id),
-            )))
-        }
+            )),
+        })
     }
 }
 
@@ -228,6 +262,9 @@ pub(crate) fn parse_url(url: &Url) -> io::Result<MtProxySpec> {
 }
 
 /// Builds the obfuscated MTProto [`Transport`] required by an MTProto proxy URL for `dc_id`.
+///
+/// If the secret starts with `ee`, the connection has to imitate TLS too. It does if the URL is
+/// also in [`ServerAddr::Proxied`](crate::ServerAddr::Proxied).
 pub fn transport_for_proxy(proxy_url: &str, dc_id: i16) -> io::Result<Box<dyn Transport + Send>> {
     let url = Url::parse(proxy_url).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
     let spec = parse_url(&url)?;

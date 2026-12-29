@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 use tokio::net::TcpStream;
 
 use super::http_connect;
-use super::mtproxy;
-use super::tcp::resolve_proxy_host;
+use super::mtproxy::{self, MtProxySecret, MtProxySpec};
+use super::tcp::{NetStream, resolve_proxy_host};
 
 #[cfg(test)]
 mod tests;
@@ -103,20 +103,10 @@ impl ProxyConfig {
 
         if mtproxy::is_mtproxy_parsed(&parsed) {
             let spec = mtproxy::parse_url(&parsed)?;
-            let mut secret_hex = String::with_capacity(
-                spec.secret.key.len() * 2 + if spec.secret.padded { 2 } else { 0 },
-            );
-            if spec.secret.padded {
-                secret_hex.push_str("dd");
-            }
-            for b in &spec.secret.key {
-                use std::fmt::Write as _;
-                let _ = write!(&mut secret_hex, "{b:02x}");
-            }
             return Ok(Self::MtProto {
+                secret: spec.secret.to_hex(),
                 host: spec.host,
                 port: spec.port,
-                secret: secret_hex,
             });
         }
 
@@ -334,10 +324,13 @@ pub async fn ping_proxy(
                 }
                 Ok(())
             }
-            ProxyConfig::MtProto { host, port, .. } => {
-                let proxy_addr = resolve_proxy_host(host, *port).await?;
-                let stream = TcpStream::connect(proxy_addr).await?;
-                drop(stream);
+            ProxyConfig::MtProto { host, port, secret } => {
+                let spec = MtProxySpec {
+                    host: host.clone(),
+                    port: *port,
+                    secret: MtProxySecret::parse(secret)?,
+                };
+                NetStream::connect_mtproxy(&spec).await?;
                 Ok(())
             }
         }

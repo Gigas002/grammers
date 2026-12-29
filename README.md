@@ -34,7 +34,8 @@ rules.
   - `serde` — `Serialize`/`Deserialize` on session data types
 - `grammers-mtsender`:
   - `os-info`, `locate-locale` *(default)* — optional host OS/locale detection (disable for minimal/Android builds)
-  - `proxy` — SOCKS5, HTTP `CONNECT` (with Basic auth), and MTProto proxy (`mtproto://`, `mtproxy://`, `tg://proxy`)
+  - `proxy` — SOCKS5, HTTP `CONNECT` (with Basic auth), and MTProto proxy (`mtproto://`, `mtproxy://`, `tg://proxy`),
+    with any kind of secret, including the ones to imitate TLS
 - `grammers-client`:
   - `fs`, `mime-guess` *(default)* — file helpers and MIME guessing
   - `proxy` — enables `grammers-mtsender/proxy`
