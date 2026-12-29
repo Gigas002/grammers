@@ -242,3 +242,32 @@ fn rejects_mismatched_session_id_and_unexpected_service_frames_without_panicking
         }
     );
 }
+
+// Each level was a recursive call, so a packet of a few kilobytes could overflow the stack and
+// abort the process.
+#[test]
+fn rejects_too_many_nested_packed_objects() {
+    let nested = |levels| {
+        let mut body = tl::enums::Updates::TooLong.to_bytes();
+        for _ in 0..levels {
+            body = manual_tl::GzipPacked::new(&body).to_bytes();
+        }
+        let message = manual_tl::Message {
+            msg_id: 1,
+            seq_no: 0,
+            body,
+        };
+        let mut mtproto = Encrypted::build().finish(auth_key());
+        mtproto
+            .process_message(message, 0)
+            .map(|()| mtproto.deserialization.len())
+    };
+
+    assert_eq!(nested(2), Ok(1));
+    assert_eq!(
+        nested(100),
+        Err(DeserializeError::UnexpectedConstructor {
+            id: manual_tl::GzipPacked::CONSTRUCTOR_ID
+        })
+    );
+}

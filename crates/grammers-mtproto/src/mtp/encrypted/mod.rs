@@ -30,6 +30,12 @@ const NUM_FUTURE_SALTS: i32 = 64;
 /// Used to prevent small fluctuations in the system clock.
 const SALT_USE_DELAY: i32 = 60;
 
+/// How many containers and packed objects a message can be inside of.
+///
+/// Telegram uses at most a packed object inside of a container. Without a limit, a small packet
+/// with thousands of levels overflows the stack.
+const MAX_NESTING: usize = 8;
+
 static UPDATE_IDS: [u32; 9] = [
     tl::types::UpdateShortMessage::CONSTRUCTOR_ID,
     tl::types::UpdateShortChatMessage::CONSTRUCTOR_ID,
@@ -304,7 +310,12 @@ impl Encrypted {
         self.msg_count = 0;
     }
 
-    fn process_message(&mut self, message: manual_tl::Message) -> Result<(), DeserializeError> {
+    /// Process a message which is inside of `depth` containers or packed objects.
+    fn process_message(
+        &mut self,
+        message: manual_tl::Message,
+        depth: usize,
+    ) -> Result<(), DeserializeError> {
         if message.requires_ack() {
             self.pending_ack.push(message.msg_id);
         }
@@ -352,11 +363,11 @@ impl Encrypted {
                 self.handle_new_session_created(message)
             }
             // Containers (Simple Container)
-            manual_tl::MessageContainer::CONSTRUCTOR_ID => self.handle_container(message),
+            manual_tl::MessageContainer::CONSTRUCTOR_ID => self.handle_container(message, depth),
             // Message Copies
             manual_tl::MessageCopy::CONSTRUCTOR_ID => self.handle_msg_copy(message),
             // Packed Object
-            manual_tl::GzipPacked::CONSTRUCTOR_ID => self.handle_gzip_packed(message),
+            manual_tl::GzipPacked::CONSTRUCTOR_ID => self.handle_gzip_packed(message, depth),
             // HTTP Wait/Long Poll
             tl::types::HttpWait::CONSTRUCTOR_ID => self.handle_http_wait(message),
             _ => self.handle_update(message),
@@ -1078,10 +1089,15 @@ impl Encrypted {
     ///
     /// [Containers]: https://core.telegram.org/mtproto/service_messages#containers
     /// [Simple Container]: https://core.telegram.org/mtproto/service_messages#simple-container
-    fn handle_container(&mut self, message: manual_tl::Message) -> Result<(), DeserializeError> {
+    fn handle_container(
+        &mut self,
+        message: manual_tl::Message,
+        depth: usize,
+    ) -> Result<(), DeserializeError> {
+        let inner_depth = Self::check_depth(depth, manual_tl::MessageContainer::CONSTRUCTOR_ID)?;
         let container = manual_tl::MessageContainer::from_bytes(&message.body)?;
         for inner_message in container.messages {
-            self.process_message(inner_message)?;
+            self.process_message(inner_message, inner_depth)?;
         }
 
         Ok(())
@@ -1129,13 +1145,24 @@ impl Encrypted {
     /// client to server.
     ///
     /// [Packed Object]: https://core.telegram.org/mtproto/service_messages#packed-object
-    fn handle_gzip_packed(&mut self, message: manual_tl::Message) -> Result<(), DeserializeError> {
+    fn handle_gzip_packed(
+        &mut self,
+        message: manual_tl::Message,
+        depth: usize,
+    ) -> Result<(), DeserializeError> {
+        let inner_depth = Self::check_depth(depth, manual_tl::GzipPacked::CONSTRUCTOR_ID)?;
         let container = manual_tl::GzipPacked::from_bytes(&message.body)?;
-        self.process_message(manual_tl::Message {
-            body: container.decompress()?,
-            ..message
-        })
-        .map(|_| ())
+        let body = container.decompress()?;
+        self.process_message(manual_tl::Message { body, ..message }, inner_depth)
+    }
+
+    /// Returns the depth for the messages inside, or an error if there are too many levels.
+    fn check_depth(depth: usize, id: u32) -> Result<usize, DeserializeError> {
+        if depth < MAX_NESTING {
+            Ok(depth + 1)
+        } else {
+            Err(DeserializeError::UnexpectedConstructor { id })
+        }
     }
 
     /// **[HTTP Wait/Long Poll]**
@@ -1332,7 +1359,7 @@ impl Mtp for Encrypted {
             });
         }
 
-        self.process_message(manual_tl::Message::deserialize(&mut buffer)?)?;
+        self.process_message(manual_tl::Message::deserialize(&mut buffer)?, 0)?;
 
         // For simplicity, and to avoid passing too much stuff around (RPC results, updates),
         // the processing result is stored in self. After processing is done, that temporary

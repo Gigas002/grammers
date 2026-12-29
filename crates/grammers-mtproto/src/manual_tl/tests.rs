@@ -60,3 +60,14 @@ fn invalid_message_and_container_lengths_are_errors() {
     container.extend_from_slice(&(-1i32).to_le_bytes());
     assert!(MessageContainer::from_bytes(&container).is_err());
 }
+
+// The unpacked size had no limit, and 250 KB of packed data are enough for 256 MB.
+#[test]
+fn decompress_stops_at_the_size_limit() {
+    let packed = GzipPacked::new(&[0; 1000]);
+    assert_eq!(packed.decompress_up_to(1000), Ok(vec![0; 1000]));
+    assert_eq!(
+        packed.decompress_up_to(999),
+        Err(mtp::DeserializeError::DecompressionFailed)
+    );
+}
