@@ -14,6 +14,8 @@ mod auth;
 #[cfg(feature = "auth-extended")]
 mod auth_extended;
 mod bots;
+#[cfg(feature = "bots-extended")]
+mod bots_extended;
 mod chats;
 #[allow(clippy::module_inception)]
 mod client;
@@ -28,6 +30,10 @@ mod inline_bots;
 mod iter_buffer;
 mod messages;
 mod net;
+#[cfg(feature = "peer-admin")]
+mod peer_admin;
+#[cfg(feature = "polls")]
+mod polls;
 #[cfg(feature = "reactions")]
 mod reactions;
 #[cfg(feature = "scheduling")]
@@ -51,6 +57,8 @@ pub use auth_extended::{
     SentEmailCodeInfo,
 };
 pub use bots::{InlineResult, InlineResultIter};
+#[cfg(feature = "bots-extended")]
+pub use bots_extended::{BotCallbackAnswerInfo, BotCommandInfo, extract_bot_commands};
 pub use chats::{ParticipantIter, ParticipantPermissions, ProfilePhotoIter};
 pub(crate) use client::ClientInner;
 pub use client::{Client, ClientConfiguration};
@@ -66,6 +74,10 @@ pub use folders::{ChatlistInviteInfo, DialogFolder, ExportedChatlistInfo, SavedD
 pub use inline_bots::{InlineResultKind, InlineSendOptions, classify_inline_result};
 pub use iter_buffer::IterBuffer;
 pub use messages::{GlobalSearchIter, MessageIter, SearchIter};
+#[cfg(feature = "peer-admin")]
+pub use peer_admin::{AdminLogEventInfo, ChatInviteImporterInfo, ExportedInviteInfo};
+#[cfg(feature = "polls")]
+pub use polls::{NewPoll, NewTodoList, PollVoteEntry, PollVotesPage};
 #[cfg(feature = "reactions")]
 pub use reactions::{
     AvailableReactionInfo, ChatAvailableReactions, MessagePeerReactionInfo, MessageReactionsPage,
