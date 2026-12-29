@@ -437,7 +437,7 @@ pub fn parse_telegram_markdown(input: &str) -> (String, Vec<tl::enums::MessageEn
             if quote_start.is_none() {
                 quote_start = Some(utf16_offset);
             }
-            parse_inline(quoted, &mut text, &mut entities, &mut utf16_offset);
+            parse_inline(0, quoted, &mut text, &mut entities, &mut utf16_offset);
             if has_nl {
                 // Keep newline inside blockquote only if the next line is also a quote.
                 let next_rest = &input[pos + line_end..];
@@ -454,7 +454,7 @@ pub fn parse_telegram_markdown(input: &str) -> (String, Vec<tl::enums::MessageEn
             }
         } else {
             finish_quote(&mut quote_start, utf16_offset, &mut entities);
-            parse_inline(line_with_nl, &mut text, &mut entities, &mut utf16_offset);
+            parse_inline(0, line_with_nl, &mut text, &mut entities, &mut utf16_offset);
         }
 
         pos += line_end;
@@ -505,7 +505,11 @@ fn parse_fenced_code(rest: &str) -> Option<(usize, &str, &str)> {
     Some((consumed, lang, body))
 }
 
+/// How many entities can be inside each other before the rest are kept as text.
+const MAX_NESTING: usize = 32;
+
 fn parse_inline(
+    nesting: usize,
     input: &str,
     text: &mut String,
     entities: &mut Vec<tl::enums::MessageEntity>,
@@ -576,7 +580,8 @@ fn parse_inline(
         }
 
         // Double-character paired delimiters: **bold**, __italic__, ~~strike~~, ||spoiler||
-        if let Some((delim, make_entity)) = match_inline_delimiter(rest)
+        if nesting < MAX_NESTING
+            && let Some((delim, make_entity)) = match_inline_delimiter(rest)
             && let Some(close) = find_closing_delimiter(&rest[delim.len()..], delim)
         {
             let inner = &rest[delim.len()..delim.len() + close];
@@ -584,7 +589,7 @@ fn parse_inline(
                 let start = *utf16_offset;
                 let idx = entities.len();
                 entities.push(make_entity(start, 0));
-                parse_inline(inner, text, entities, utf16_offset);
+                parse_inline(nesting + 1, inner, text, entities, utf16_offset);
                 let len = *utf16_offset - start;
                 if len > 0 {
                     entities[idx] = make_entity(start, len);
@@ -597,7 +602,8 @@ fn parse_inline(
         }
 
         // [label](url)
-        if rest.starts_with('[')
+        if nesting < MAX_NESTING
+            && rest.starts_with('[')
             && let Some((label, url, consumed)) = parse_markdown_link(rest)
             && !label.is_empty()
         {
@@ -623,7 +629,7 @@ fn parse_inline(
                 }
             };
             entities.push(make_link(start, 0));
-            parse_inline(label, text, entities, utf16_offset);
+            parse_inline(nesting + 1, label, text, entities, utf16_offset);
             let len = *utf16_offset - start;
             if len > 0 {
                 entities[idx] = make_link(start, len);
