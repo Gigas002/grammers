@@ -27,6 +27,8 @@ pub(crate) use client::ClientInner;
 pub use client::{Client, ClientConfiguration};
 pub use dialogs::DialogIter;
 pub use files::DownloadIter;
+#[cfg(feature = "transfers")]
+pub use files::{FileReferenceRefresher, TransferCancel, TransferProgress, UploadOptions};
 pub use iter_buffer::IterBuffer;
 pub use messages::{GlobalSearchIter, MessageIter, SearchIter};
 pub use updates::UpdateStream;

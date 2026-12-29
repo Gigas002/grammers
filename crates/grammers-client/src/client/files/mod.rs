@@ -6,8 +6,14 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+#[cfg(feature = "transfers")]
+use std::future::Future;
 use std::mem;
+#[cfg(feature = "transfers")]
+use std::pin::Pin;
 use std::sync::Arc;
+#[cfg(feature = "transfers")]
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 #[cfg(feature = "fs")]
 use std::{io::SeekFrom, path::Path};
 
@@ -32,6 +38,72 @@ pub const MAX_CHUNK_SIZE: i32 = 512 * 1024;
 const FILE_MIGRATE_ERROR: i32 = 303;
 const BIG_FILE_SIZE: usize = 10 * 1024 * 1024;
 const WORKER_COUNT: usize = 4;
+
+/// Shared cancellation token for resumable downloads and uploads (`transfers` feature).
+#[cfg(feature = "transfers")]
+#[derive(Clone, Debug, Default)]
+pub struct TransferCancel {
+    cancelled: Arc<AtomicBool>,
+}
+
+#[cfg(feature = "transfers")]
+impl TransferCancel {
+    /// Creates an active (non-cancelled) token.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Requests cancellation of any transfer observing this token.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    /// Returns `true` if cancellation was requested.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
+/// Progress snapshot emitted during downloads and uploads (`transfers` feature).
+#[cfg(feature = "transfers")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TransferProgress {
+    /// Cumulative bytes transferred so far.
+    pub transferred_bytes: u64,
+    /// Total expected byte length, when known.
+    pub total_bytes: Option<u64>,
+}
+
+/// Async callback invoked when Telegram returns `FILE_REFERENCE_EXPIRED` / `FILEREF_UPGRADE_NEEDED`
+/// so the caller can refetch the source message/peer and supply a fresh `InputFileLocation`.
+#[cfg(feature = "transfers")]
+pub type FileReferenceRefresher = Arc<
+    dyn Fn() -> Pin<
+            Box<dyn Future<Output = Result<tl::enums::InputFileLocation, InvocationError>> + Send>,
+        > + Send
+        + Sync,
+>;
+
+/// Progress callback invoked after each transferred chunk (`transfers` feature).
+#[cfg(feature = "transfers")]
+pub type TransferProgressCallback = Arc<dyn Fn(TransferProgress) + Send + Sync>;
+
+/// Options controlling [`Client::upload_stream_with_options`] and [`Client::upload_file_with_options`].
+#[cfg(feature = "transfers")]
+#[derive(Clone, Default)]
+pub struct UploadOptions {
+    /// Optional cancellation token checked before each uploaded part.
+    pub cancel: Option<TransferCancel>,
+    /// Optional maximum allowed byte size; uploads exceeding this fail immediately without reading.
+    pub max_bytes: Option<u64>,
+    /// Optional progress callback fired as parts complete.
+    pub on_progress: Option<TransferProgressCallback>,
+}
+
+#[cfg(feature = "transfers")]
+pub(crate) fn is_file_reference_error(name: &str) -> bool {
+    name.starts_with("FILE_REFERENCE_") || name == "FILEREF_UPGRADE_NEEDED"
+}
 
 fn extract_file_bytes(file: tl::enums::upload::File) -> Result<Vec<u8>, InvocationError> {
     match file {
@@ -111,6 +183,20 @@ pub struct DownloadIter {
     size: Option<usize>,
     variant: DownloadIterVariant,
     dc_id: Option<i32>,
+    #[cfg(feature = "transfers")]
+    range_start: Option<i64>,
+    #[cfg(feature = "transfers")]
+    range_end: Option<i64>,
+    #[cfg(feature = "transfers")]
+    emitted_bytes: u64,
+    #[cfg(feature = "transfers")]
+    max_bytes: Option<u64>,
+    #[cfg(feature = "transfers")]
+    cancel: Option<TransferCancel>,
+    #[cfg(feature = "transfers")]
+    on_progress: Option<TransferProgressCallback>,
+    #[cfg(feature = "transfers")]
+    file_ref_refresher: Option<FileReferenceRefresher>,
 }
 
 enum DownloadIterVariant {
@@ -156,11 +242,163 @@ impl DownloadIter {
         self
     }
 
+    /// Starts downloading from `offset` bytes (must be non-negative and divisible by [`MIN_CHUNK_SIZE`]).
+    #[cfg(feature = "transfers")]
+    pub fn from_offset(mut self, offset: i64) -> Result<Self, io::Error> {
+        if offset < 0 || offset % i64::from(MIN_CHUNK_SIZE) != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "download offset {offset} must be non-negative and divisible by {MIN_CHUNK_SIZE}"
+                ),
+            ));
+        }
+        if let DownloadIterVariant::Request(request) = &mut self.variant {
+            request.offset = offset;
+            request.precise = true;
+        }
+        self.range_start = Some(offset);
+        self.emitted_bytes = offset as u64;
+        Ok(self)
+    }
+
+    /// Streams an arbitrary half-open byte range `[start, end_exclusive)`.
+    ///
+    /// Underlying MTProto requests are aligned to [`MIN_CHUNK_SIZE`] boundaries with `precise = true`,
+    /// and leading/trailing bytes outside `[start, end_exclusive)` are trimmed transparently.
+    #[cfg(feature = "transfers")]
+    pub fn byte_range(mut self, start: i64, end_exclusive: i64) -> Result<Self, io::Error> {
+        if start < 0 || end_exclusive < start {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid byte range [{start}, {end_exclusive})"),
+            ));
+        }
+        let aligned_start = (start / i64::from(MIN_CHUNK_SIZE)) * i64::from(MIN_CHUNK_SIZE);
+        if let DownloadIterVariant::Request(request) = &mut self.variant {
+            request.offset = aligned_start;
+            request.precise = true;
+        }
+        self.range_start = Some(start);
+        self.range_end = Some(end_exclusive);
+        if start == end_exclusive {
+            self.done = true;
+        }
+        Ok(self)
+    }
+
+    /// Sets a hard upper bound on bytes yielded by this iterator.
+    #[cfg(feature = "transfers")]
+    pub fn max_bytes(mut self, max_bytes: u64) -> Self {
+        self.max_bytes = Some(max_bytes);
+        self
+    }
+
+    /// Attaches a [`TransferCancel`] token checked before and after each fetched chunk.
+    #[cfg(feature = "transfers")]
+    pub fn cancel_token(mut self, token: TransferCancel) -> Self {
+        self.cancel = Some(token);
+        self
+    }
+
+    /// Attaches a progress callback invoked after each yielded chunk.
+    #[cfg(feature = "transfers")]
+    pub fn on_progress<F>(mut self, callback: F) -> Self
+    where
+        F: Fn(TransferProgress) + Send + Sync + 'static,
+    {
+        self.on_progress = Some(Arc::new(callback));
+        self
+    }
+
+    /// Attaches an async hook invoked once per chunk when Telegram returns
+    /// `FILE_REFERENCE_EXPIRED` / `FILE_REFERENCE_INVALID` / `FILEREF_UPGRADE_NEEDED`.
+    #[cfg(feature = "transfers")]
+    pub fn on_file_reference_expired<F, Fut>(mut self, refresher: F) -> Self
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut:
+            Future<Output = Result<tl::enums::InputFileLocation, InvocationError>> + Send + 'static,
+    {
+        self.file_ref_refresher = Some(Arc::new(move || Box::pin(refresher())));
+        self
+    }
+
+    #[cfg(feature = "transfers")]
+    fn check_cancel(&self) -> Result<(), InvocationError> {
+        if self
+            .cancel
+            .as_ref()
+            .is_some_and(TransferCancel::is_cancelled)
+        {
+            return Err(InvocationError::Io(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "download cancelled",
+            )));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "transfers")]
+    fn apply_range_and_limits(
+        &mut self,
+        chunk_offset: i64,
+        mut bytes: Vec<u8>,
+    ) -> Result<Option<Vec<u8>>, InvocationError> {
+        let mut start_trim = 0usize;
+        if let Some(range_start) = self.range_start
+            && chunk_offset < range_start
+        {
+            start_trim = (range_start - chunk_offset).min(bytes.len() as i64) as usize;
+        }
+        if start_trim > 0 {
+            bytes.drain(..start_trim);
+        }
+        let effective_offset = chunk_offset + start_trim as i64;
+        if let Some(range_end) = self.range_end {
+            if effective_offset >= range_end {
+                self.done = true;
+                return Ok(None);
+            }
+            let remaining = (range_end - effective_offset) as usize;
+            if bytes.len() >= remaining {
+                bytes.truncate(remaining);
+                self.done = true;
+            }
+        }
+        if let Some(max_bytes) = self.max_bytes
+            && self.emitted_bytes.saturating_add(bytes.len() as u64) > max_bytes
+        {
+            return Err(InvocationError::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("download exceeded max_bytes guardrail ({max_bytes} bytes)"),
+            )));
+        }
+        self.emitted_bytes = self.emitted_bytes.saturating_add(bytes.len() as u64);
+        if let Some(cb) = &self.on_progress {
+            let total = match (self.range_start, self.range_end) {
+                (Some(s), Some(e)) => Some((e - s) as u64),
+                _ => self.size.map(|s| s as u64),
+            };
+            cb(TransferProgress {
+                transferred_bytes: self.emitted_bytes,
+                total_bytes: total,
+            });
+        }
+        if bytes.is_empty() {
+            Ok(None)
+        } else {
+            Ok(Some(bytes))
+        }
+    }
+
     /// Fetch and return the next chunk.
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>, InvocationError> {
         if self.done {
             return Ok(None);
         }
+        #[cfg(feature = "transfers")]
+        self.check_cancel()?;
 
         let variant = mem::replace(&mut self.variant, DownloadIterVariant::Empty);
 
@@ -168,7 +406,12 @@ impl DownloadIter {
             DownloadIterVariant::Request(r) => r,
             DownloadIterVariant::PreDownloaded(data) => {
                 self.done = true;
-                return Ok(Some(data.clone()));
+                #[cfg(feature = "transfers")]
+                {
+                    return self.apply_range_and_limits(0, data);
+                }
+                #[cfg(not(feature = "transfers"))]
+                return Ok(Some(data));
             }
             DownloadIterVariant::PreFailed(error) => {
                 return Err(InvocationError::Io(error));
@@ -176,12 +419,16 @@ impl DownloadIter {
             DownloadIterVariant::Empty => return Ok(None),
         };
 
-        // TODO handle maybe FILEREF_UPGRADE_NEEDED
         let mut dc = self
             .dc_id
             .map_or_else(|| self.client.0.session.home_dc_id(), Ok)?;
+        #[cfg(feature = "transfers")]
+        let mut refreshed_file_ref = false;
 
         loop {
+            #[cfg(feature = "transfers")]
+            self.check_cancel()?;
+
             break match self.client.invoke_in_dc(dc, &request).await {
                 Ok(file) => {
                     let bytes_res = match file {
@@ -195,6 +442,7 @@ impl DownloadIter {
                     };
                     match bytes_res {
                         Ok(bytes) => {
+                            let chunk_offset = request.offset;
                             let reached_known_size = self
                                 .size
                                 .is_some_and(|size| request.offset as usize + bytes.len() >= size);
@@ -209,7 +457,15 @@ impl DownloadIter {
                             request.offset += request.limit as i64;
                             self.variant = DownloadIterVariant::Request(request);
 
-                            Ok(Some(bytes))
+                            #[cfg(feature = "transfers")]
+                            {
+                                self.apply_range_and_limits(chunk_offset, bytes)
+                            }
+                            #[cfg(not(feature = "transfers"))]
+                            {
+                                let _ = chunk_offset;
+                                Ok(Some(bytes))
+                            }
                         }
                         Err(e) => Err(e),
                     }
@@ -223,6 +479,17 @@ impl DownloadIter {
                 Err(InvocationError::Rpc(err)) if err.code == FILE_MIGRATE_ERROR => {
                     dc = err.value.unwrap() as _;
                     continue;
+                }
+                #[cfg(feature = "transfers")]
+                Err(InvocationError::Rpc(err))
+                    if is_file_reference_error(&err.name) && !refreshed_file_ref =>
+                {
+                    if let Some(refresher) = self.file_ref_refresher.as_ref() {
+                        refreshed_file_ref = true;
+                        request.location = refresher().await?;
+                        continue;
+                    }
+                    Err(InvocationError::Rpc(err))
                 }
                 Err(e) => Err(e),
             };
@@ -318,37 +585,107 @@ impl Client {
     /// # }
     /// ```
     pub fn iter_download<D: Downloadable>(&self, downloadable: &D) -> DownloadIter {
-        if let Some(data) = downloadable.to_data() {
-            DownloadIter {
-                client: self.clone(),
-                done: false,
-                size: Some(data.len()),
-                variant: DownloadIterVariant::PreDownloaded(data),
-                dc_id: downloadable.dc_id(),
-            }
+        let (size, variant) = if let Some(data) = downloadable.to_data() {
+            (Some(data.len()), DownloadIterVariant::PreDownloaded(data))
         } else if let Some(location) = downloadable.to_raw_input_location() {
-            DownloadIter {
-                client: self.clone(),
-                done: false,
-                size: downloadable.size(),
-                variant: DownloadIterVariant::Request(tl::functions::upload::GetFile {
+            (
+                downloadable.size(),
+                DownloadIterVariant::Request(tl::functions::upload::GetFile {
                     precise: false,
                     cdn_supported: false,
                     location,
                     offset: 0,
                     limit: MAX_CHUNK_SIZE,
                 }),
-                dc_id: downloadable.dc_id(),
-            }
+            )
         } else {
-            DownloadIter {
-                client: self.clone(),
-                done: false,
-                size: None,
-                variant: DownloadIterVariant::PreFailed(io::Error::other("media not downloadable")),
-                dc_id: downloadable.dc_id(),
-            }
+            (
+                None,
+                DownloadIterVariant::PreFailed(io::Error::other("media not downloadable")),
+            )
+        };
+        DownloadIter {
+            client: self.clone(),
+            done: false,
+            size,
+            variant,
+            dc_id: downloadable.dc_id(),
+            #[cfg(feature = "transfers")]
+            range_start: None,
+            #[cfg(feature = "transfers")]
+            range_end: None,
+            #[cfg(feature = "transfers")]
+            emitted_bytes: 0,
+            #[cfg(feature = "transfers")]
+            max_bytes: None,
+            #[cfg(feature = "transfers")]
+            cancel: None,
+            #[cfg(feature = "transfers")]
+            on_progress: None,
+            #[cfg(feature = "transfers")]
+            file_ref_refresher: None,
         }
+    }
+
+    /// Resumable download writing to `<path>.part` and atomically renaming to `path` on completion.
+    ///
+    /// If `<path>.part` already exists, resumes from the largest [`MIN_CHUNK_SIZE`]-aligned offset
+    /// already on disk. Cancellation preserves `<path>.part` so a future call can resume.
+    #[cfg(all(feature = "fs", feature = "transfers"))]
+    pub async fn download_resumable<D: Downloadable, P: AsRef<Path>>(
+        &self,
+        downloadable: &D,
+        path: P,
+        cancel: Option<TransferCancel>,
+        max_bytes: Option<u64>,
+        on_progress: Option<TransferProgressCallback>,
+    ) -> Result<(), InvocationError> {
+        let path = path.as_ref();
+        let part_path = std::path::PathBuf::from(format!("{}.part", path.display()));
+        let existing_len = match fs::metadata(&part_path).await {
+            Ok(meta) => meta.len(),
+            Err(_) => 0,
+        };
+        let aligned_offset =
+            ((existing_len / MIN_CHUNK_SIZE as u64) * MIN_CHUNK_SIZE as u64) as i64;
+
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(&part_path)
+            .await
+            .map_err(InvocationError::Io)?;
+        file.set_len(aligned_offset as u64)
+            .await
+            .map_err(InvocationError::Io)?;
+        file.seek(SeekFrom::Start(aligned_offset as u64))
+            .await
+            .map_err(InvocationError::Io)?;
+
+        let mut iter = self
+            .iter_download(downloadable)
+            .from_offset(aligned_offset)
+            .map_err(InvocationError::Io)?;
+        if let Some(token) = cancel {
+            iter = iter.cancel_token(token);
+        }
+        if let Some(limit) = max_bytes {
+            iter = iter.max_bytes(limit);
+        }
+        if let Some(cb) = on_progress {
+            iter.on_progress = Some(cb);
+        }
+
+        while let Some(chunk) = iter.next().await? {
+            file.write_all(&chunk).await.map_err(InvocationError::Io)?;
+        }
+        file.flush().await.map_err(InvocationError::Io)?;
+        drop(file);
+        fs::rename(&part_path, path)
+            .await
+            .map_err(InvocationError::Io)?;
+        Ok(())
     }
 
     /// Downloads a media file into the specified path.
@@ -626,6 +963,168 @@ impl Client {
                 .into(),
             ))
         }
+    }
+
+    /// Uploads an async stream with progress reporting, cancellation, and `max_bytes` guardrails.
+    #[cfg(feature = "transfers")]
+    pub async fn upload_stream_with_options<S: AsyncRead + Unpin>(
+        &self,
+        stream: &mut S,
+        size: usize,
+        name: String,
+        options: UploadOptions,
+    ) -> Result<Uploaded, io::Error> {
+        if let Some(max_bytes) = options.max_bytes
+            && size as u64 > max_bytes
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("upload size {size} exceeds max_bytes guardrail ({max_bytes})"),
+            ));
+        }
+        if options
+            .cancel
+            .as_ref()
+            .is_some_and(TransferCancel::is_cancelled)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "upload cancelled",
+            ));
+        }
+
+        let file_id = generate_random_id();
+        let name = if name.is_empty() {
+            "a".to_string()
+        } else {
+            name
+        };
+
+        let big_file = size > BIG_FILE_SIZE;
+        let parts = PartStream::new(stream, size);
+        let total_parts = parts.total_parts();
+        let uploaded_bytes = Arc::new(AtomicU64::new(0));
+        let total_u64 = size as u64;
+
+        if big_file {
+            let parts = Arc::new(parts);
+            let mut tasks = FuturesUnordered::new();
+            for _ in 0..WORKER_COUNT {
+                let handle = self.clone();
+                let parts = Arc::clone(&parts);
+                let cancel = options.cancel.clone();
+                let progress = options.on_progress.clone();
+                let uploaded_bytes = Arc::clone(&uploaded_bytes);
+                let task = async move {
+                    while let Some((part, bytes)) = parts.next_part().await? {
+                        if cancel.as_ref().is_some_and(TransferCancel::is_cancelled) {
+                            return Err(io::Error::new(
+                                io::ErrorKind::Interrupted,
+                                "upload cancelled",
+                            ));
+                        }
+                        let chunk_len = bytes.len() as u64;
+                        let ok = handle
+                            .invoke(&tl::functions::upload::SaveBigFilePart {
+                                file_id,
+                                file_part: part,
+                                file_total_parts: total_parts,
+                                bytes,
+                            })
+                            .await
+                            .map_err(io::Error::other)?;
+                        if !ok {
+                            return Err(io::Error::other("server failed to store uploaded data"));
+                        }
+                        let done =
+                            uploaded_bytes.fetch_add(chunk_len, Ordering::AcqRel) + chunk_len;
+                        if let Some(cb) = &progress {
+                            cb(TransferProgress {
+                                transferred_bytes: done,
+                                total_bytes: Some(total_u64),
+                            });
+                        }
+                    }
+                    Ok(())
+                };
+                tasks.push(task);
+            }
+
+            while let Some(res) = tasks.next().await {
+                res?;
+            }
+
+            Ok(Uploaded::from_raw(
+                tl::types::InputFileBig {
+                    id: file_id,
+                    parts: total_parts,
+                    name,
+                }
+                .into(),
+            ))
+        } else {
+            let mut md5 = md5::Context::new();
+            while let Some((part, bytes)) = parts.next_part().await? {
+                if options
+                    .cancel
+                    .as_ref()
+                    .is_some_and(TransferCancel::is_cancelled)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Interrupted,
+                        "upload cancelled",
+                    ));
+                }
+                let chunk_len = bytes.len() as u64;
+                md5.consume(&bytes);
+                let ok = self
+                    .invoke(&tl::functions::upload::SaveFilePart {
+                        file_id,
+                        file_part: part,
+                        bytes,
+                    })
+                    .await
+                    .map_err(io::Error::other)?;
+                if !ok {
+                    return Err(io::Error::other("server failed to store uploaded data"));
+                }
+                let done = uploaded_bytes.fetch_add(chunk_len, Ordering::AcqRel) + chunk_len;
+                if let Some(cb) = &options.on_progress {
+                    cb(TransferProgress {
+                        transferred_bytes: done,
+                        total_bytes: Some(total_u64),
+                    });
+                }
+            }
+            Ok(Uploaded::from_raw(
+                tl::types::InputFile {
+                    id: file_id,
+                    parts: total_parts,
+                    name,
+                    md5_checksum: format!("{:x}", md5.finalize()),
+                }
+                .into(),
+            ))
+        }
+    }
+
+    /// Uploads a local file with progress reporting, cancellation, and `max_bytes` guardrails.
+    #[cfg(all(feature = "fs", feature = "transfers"))]
+    pub async fn upload_file_with_options<P: AsRef<Path>>(
+        &self,
+        path: P,
+        options: UploadOptions,
+    ) -> Result<Uploaded, io::Error> {
+        let path = path.as_ref();
+        let mut file = fs::File::open(path).await?;
+        let size = file.seek(SeekFrom::End(0)).await? as usize;
+        file.seek(SeekFrom::Start(0)).await?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "a".to_owned());
+        self.upload_stream_with_options(&mut file, size, name, options)
+            .await
     }
 
     /// Uploads a local file to Telegram servers.
