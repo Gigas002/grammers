@@ -8,9 +8,14 @@
 
 //! Tests of the methods in the files of this module, against a server in the same machine.
 
+use std::sync::{Arc, Mutex};
+
+use grammers_crypto::dh::modpow_u32;
+use grammers_mtsender::InvocationError;
 use grammers_session::types::{PeerId, PeerRef, UpdateState};
 use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
 
+use crate::client::{PasswordToken, SignInError};
 use crate::test_server::{self, SELF_ID, message, messages_slice};
 
 const CHAT: i64 = 10;
@@ -382,4 +387,113 @@ async fn dialogs_only_set_the_update_state_of_new_channels() {
             .collect::<Vec<_>>(),
         [(1, 10), (2, 20)]
     );
+}
+
+#[tokio::test]
+async fn check_password_does_not_reuse_parameters() {
+    use tl::enums::PasswordKdfAlgo;
+
+    // The one in https://core.telegram.org/api/srp, with a generator that is always valid.
+    const PRIME: &str = "\
+        c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f\
+        48198a0aa7c14058229493d22530f4dbfa336f6e0ac925139543aed44cce7c37\
+        20fd51f69458705ac68cd4fe6b6b13abdc9746512969328454f18faf8c595f64\
+        2477fe96bb2a941d5bcd1d4ac8cc49880708fa9b378e3c4f3a9060bee67cf9a4\
+        a4a695811051907e162753b56b0f6b410dba74d8a84b2a14b3144e0ef1284754\
+        fd17ed950d5965b4b9dd46582db1178d169c6bc465b0d6ff9ca3928fef5b9ae4\
+        e418fc15e83ebea0f87fa9ff5eed70050ded2849f47bf959d956850ce929851f\
+        0d8115f635b105ee2e4e15d04b2454bf6f4fadf034b10403119cd8e3b92fcc5b";
+    let p = (0..PRIME.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&PRIME[i..i + 2], 16).unwrap())
+        .collect::<Vec<_>>();
+    let prime = p.clone().try_into().unwrap();
+    let password = move |srp_id: i64, g_b: Vec<u8>| tl::types::account::Password {
+        has_recovery: false,
+        has_secure_values: false,
+        has_password: true,
+        current_algo: Some(
+            tl::types::PasswordKdfAlgoSha256Sha256Pbkdf2Hmacsha512iter100000Sha256ModPow {
+                salt1: vec![1],
+                salt2: vec![2],
+                p: p.clone(),
+                g: 4,
+            }
+            .into(),
+        ),
+        srp_b: Some(g_b),
+        srp_id: Some(srp_id),
+        hint: None,
+        email_unconfirmed_pattern: None,
+        new_algo: PasswordKdfAlgo::Unknown,
+        new_secure_algo: tl::enums::SecurePasswordKdfAlgo::Unknown,
+        secure_random: vec![3; 256],
+        pending_reset_date: None,
+        login_email_pattern: None,
+    };
+
+    let proofs = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::clone(&proofs);
+    let new_password = password.clone();
+    let mut srp_id = 1;
+    let client = test_server::client(move |_, request| {
+        if let Ok(request) = tl::functions::auth::CheckPassword::from_boxed_bytes(request) {
+            received.lock().unwrap().push(request.password);
+            Err((400, "PASSWORD_HASH_INVALID"))
+        } else {
+            tl::functions::account::GetPassword::from_boxed_bytes(request).unwrap();
+            srp_id += 1;
+            let password: tl::enums::account::Password = new_password(srp_id, vec![5; 256]).into();
+            Ok(password.to_bytes())
+        }
+    })
+    .await;
+
+    // The numbers are requested again if they aren't valid, instead of panicking.
+    let token = PasswordToken::new(password(1, vec![5; 257]));
+    let token = match client.check_password(token, "wrong").await {
+        Err(SignInError::InvalidPassword(token)) => token,
+        other => panic!("unexpected result: {other:?}"),
+    };
+    assert_eq!(token.password.srp_id, Some(3));
+
+    let proofs = proofs.lock().unwrap();
+    let [tl::enums::InputCheckPasswordSrp::Srp(proof)] = &proofs[..] else {
+        panic!("unexpected proofs: {proofs:?}")
+    };
+    assert_eq!(proof.srp_id, 2);
+    let chosen_by_server = modpow_u32(4, &[3; 256], &prime).unwrap();
+    assert_ne!(proof.a, chosen_by_server);
+}
+
+#[tokio::test]
+async fn check_password_with_an_unknown_algorithm_is_an_error() {
+    let unknown = || tl::types::account::Password {
+        has_recovery: false,
+        has_secure_values: false,
+        has_password: true,
+        current_algo: Some(tl::enums::PasswordKdfAlgo::Unknown),
+        srp_b: Some(vec![]),
+        srp_id: Some(0),
+        hint: None,
+        email_unconfirmed_pattern: None,
+        new_algo: tl::enums::PasswordKdfAlgo::Unknown,
+        new_secure_algo: tl::enums::SecurePasswordKdfAlgo::Unknown,
+        secure_random: vec![],
+        pending_reset_date: None,
+        login_email_pattern: None,
+    };
+    let client = test_server::client(move |_, _| {
+        let password: tl::enums::account::Password = unknown().into();
+        Ok(password.to_bytes())
+    })
+    .await;
+
+    let result = client
+        .check_password(PasswordToken::new(unknown()), "password")
+        .await;
+    assert!(matches!(
+        result,
+        Err(SignInError::Other(InvocationError::Dropped(_)))
+    ));
 }

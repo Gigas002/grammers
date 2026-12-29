@@ -25,6 +25,11 @@ pub fn check_dh_prime(dh_prime: &[u8], g: i32) -> bool {
         return false;
     }
 
+    check_group(&p, g)
+}
+
+/// Whether `p` is a safe prime and `g` generates its subgroup of prime order.
+fn check_group(p: &U2048, g: i32) -> bool {
     let rem = |m: u32| p.rem_limb(NonZero::new(Limb::from_u32(m)).unwrap()).0;
     let valid = match g {
         2 => rem(8) == 7,
@@ -39,7 +44,7 @@ pub fn check_dh_prime(dh_prime: &[u8], g: i32) -> bool {
         return false;
     }
 
-    is_prime(Flavor::Safe, &p)
+    is_prime(Flavor::Safe, p)
 }
 
 /// Computes `base^exp mod prime` in constant time using Montgomery arithmetic,

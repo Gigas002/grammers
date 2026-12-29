@@ -118,3 +118,39 @@ fn safety_range_enforces_exact_bounds() {
         &TELEGRAM_SAFE_PRIME
     ));
 }
+
+#[test]
+fn check_group_accepts_only_generators_of_safe_primes() {
+    // Not prime
+    assert_incorrect_pg(4, 0);
+    // Bad prime
+    assert_incorrect_pg(13, 0);
+
+    assert_incorrect_pg(11, 2);
+    assert_correct_pg(23, 2);
+
+    assert_incorrect_pg(13, 3);
+    assert_correct_pg(47, 3);
+
+    assert_correct_pg(11, 4);
+
+    assert_incorrect_pg(13, 5);
+    assert_correct_pg(11, 5);
+    assert_correct_pg(179, 5);
+
+    assert_incorrect_pg(13, 6);
+    assert_correct_pg(383, 6);
+
+    assert_incorrect_pg(13, 7);
+    assert_correct_pg(479, 7);
+    assert_correct_pg(383, 7);
+    assert_correct_pg(503, 7);
+}
+
+fn assert_incorrect_pg(p: u32, g: i32) {
+    assert!(!check_group(&U2048::from_u32(p), g))
+}
+
+fn assert_correct_pg(p: u32, g: i32) {
+    assert!(check_group(&U2048::from_u32(p), g))
+}

@@ -8,14 +8,13 @@
 
 use std::fmt;
 
-use grammers_crypto::two_factor_auth::{calculate_2fa, check_p_and_g};
+use grammers_crypto::two_factor_auth::{calculate_2fa, check_p_and_g, generate_a};
 use grammers_mtsender::InvocationError;
 use grammers_session::types::{PeerInfo, UpdateState, UpdatesState};
 use grammers_tl_types as tl;
 
 use super::Client;
 use crate::peer::User;
-use crate::utils;
 
 /// The error type which is returned when signing in fails.
 #[derive(Debug)]
@@ -76,6 +75,44 @@ impl PasswordToken {
     pub fn hint(&self) -> Option<&str> {
         self.password.hint.as_deref()
     }
+}
+
+/// Proves that the password is known without having to send it.
+fn prove_password(
+    info: &tl::types::account::Password,
+    password: &[u8],
+) -> Result<tl::enums::InputCheckPasswordSrp, InvocationError> {
+    use tl::enums::PasswordKdfAlgo as Algo;
+
+    let algo = match &info.current_algo {
+        Some(Algo::Sha256Sha256Pbkdf2Hmacsha512iter100000Sha256ModPow(algo)) => algo,
+        Some(Algo::Unknown) => {
+            return Err(InvocationError::Dropped(
+                "the password uses an algorithm that is not supported",
+            ));
+        }
+        None => return Err(InvocationError::Dropped("the account has no password")),
+    };
+    let invalid = InvocationError::Dropped("invalid password parameters");
+    let (Some(srp_id), Some(g_b)) = (info.srp_id, info.srp_b.clone()) else {
+        return Err(invalid);
+    };
+    if !check_p_and_g(&algo.p, &algo.g) {
+        return Err(invalid);
+    }
+
+    let a = generate_a().to_vec();
+    let Some((m1, g_a)) =
+        calculate_2fa(&algo.salt1, &algo.salt2, &algo.p, &algo.g, g_b, a, password)
+    else {
+        return Err(invalid);
+    };
+    Ok(tl::types::InputCheckPasswordSrp {
+        srp_id,
+        a: g_a.to_vec(),
+        m1: m1.to_vec(),
+    }
+    .into())
 }
 
 /// Method implementations related with the authentication of the user into the API.
@@ -419,47 +456,35 @@ impl Client {
         password: impl AsRef<[u8]>,
     ) -> Result<User, SignInError> {
         let mut password_info = password_token.password;
-        let current_algo = password_info.current_algo.clone().unwrap();
-        let mut params = utils::extract_password_parameters(&current_algo);
-
-        // Telegram sent us incorrect parameters, trying to get them again
-        if !check_p_and_g(params.2, params.3) {
-            password_info = self
-                .get_password_information()
-                .await
-                .map_err(SignInError::Other)?
-                .password;
-            params =
-                utils::extract_password_parameters(password_info.current_algo.as_ref().unwrap());
-            if !check_p_and_g(params.2, params.3) {
-                panic!("Failed to get correct password information from Telegram")
+        let srp = match prove_password(&password_info, password.as_ref()) {
+            Ok(srp) => srp,
+            // Telegram sent us incorrect parameters, trying to get them again
+            Err(_) => {
+                password_info = self
+                    .get_password_information()
+                    .await
+                    .map_err(SignInError::Other)?
+                    .password;
+                prove_password(&password_info, password.as_ref()).map_err(SignInError::Other)?
             }
-        }
-
-        let (salt1, salt2, p, g) = params;
-
-        let g_b = password_info.srp_b.clone().unwrap();
-        let a = password_info.secure_random.clone();
-
-        let (m1, g_a) = calculate_2fa(salt1, salt2, p, g, g_b, a, password);
-
-        let check_password = tl::functions::auth::CheckPassword {
-            password: tl::enums::InputCheckPasswordSrp::Srp(tl::types::InputCheckPasswordSrp {
-                srp_id: password_info.srp_id.unwrap(),
-                a: g_a.to_vec(),
-                m1: m1.to_vec(),
-            }),
         };
+        let check_password = tl::functions::auth::CheckPassword { password: srp };
 
         match self.invoke(&check_password).await {
             Ok(tl::enums::auth::Authorization::Authorization(x)) => {
                 self.complete_login(x).await.map_err(SignInError::Other)
             }
-            Ok(tl::enums::auth::Authorization::SignUpRequired(_x)) => panic!("Unexpected result"),
+            Ok(tl::enums::auth::Authorization::SignUpRequired(_)) => {
+                Err(SignInError::SignUpRequired)
+            }
             Err(err) if err.is("PASSWORD_HASH_INVALID") => {
-                Err(SignInError::InvalidPassword(PasswordToken {
-                    password: password_info,
-                }))
+                // The parameters can only be used once.
+                let token = self.get_password_information().await;
+                Err(SignInError::InvalidPassword(token.unwrap_or(
+                    PasswordToken {
+                        password: password_info,
+                    },
+                )))
             }
             Err(error) => Err(SignInError::Other(error)),
         }

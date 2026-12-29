@@ -9,12 +9,12 @@
 //! Functions used by Telegram's [Two-Factor Authentication](https://core.telegram.org/api/srp).
 
 use crypto_bigint::modular::{FixedMontyForm, FixedMontyParams};
-use crypto_bigint::{Limb, NonZero, Odd, U2048, U4096};
-use crypto_primes::{Flavor, is_prime};
+use crypto_bigint::{Odd, U2048, U4096};
 use hmac::Hmac;
 use sha2::Sha512;
 use zeroize::Zeroizing;
 
+use crate::dh::check_dh_prime;
 // H(data) := sha256(data)
 use crate::sha256 as h;
 
@@ -23,6 +23,12 @@ use crate::sha256 as h;
 /// (without the raw password!).
 ///
 /// The algorithm is described in <https://core.telegram.org/api/srp>.
+///
+/// `a` is the secret half of the exchange, such as the one of [`generate_a`]. The group formed by
+/// `p` and `g` has to be checked before with [`check_p_and_g`].
+///
+/// Returns `None` if `p` is even, if `g_b` is not between 0 and `p`, or if any of the numbers has
+/// more than 2048 bits.
 pub fn calculate_2fa(
     salt1: &[u8],
     salt2: &[u8],
@@ -31,18 +37,26 @@ pub fn calculate_2fa(
     g_b: Vec<u8>,
     a: Vec<u8>,
     password: impl AsRef<[u8]>,
-) -> ([u8; 32], [u8; 256]) {
+) -> Option<([u8; 32], [u8; 256])> {
+    if [p, &g_b, &a].iter().any(|number| number.len() > 256) {
+        return None;
+    }
+
     let p_padded = pad_to_256(p);
     let p_uint = U2048::from_be_slice(&p_padded);
-    let odd_p = Odd::new(p_uint).expect("SRP modulus p must be odd");
+    let odd_p = Odd::new(p_uint).into_option()?;
     let params = FixedMontyParams::new(odd_p);
 
     let g_b = pad_to_256(&g_b);
+    let g_b_uint = U2048::from_be_slice(&g_b);
+    if g_b_uint == U2048::ZERO || g_b_uint >= p_uint {
+        return None;
+    }
     let a_bytes = Zeroizing::new(pad_to_256(&a));
 
     let g_for_hash = pad_to_256(&[*g as u8]);
 
-    let g_b_m = FixedMontyForm::new(&U2048::from_be_slice(&g_b), &params);
+    let g_b_m = FixedMontyForm::new(&g_b_uint, &params);
     let g_m = FixedMontyForm::new(&U2048::from_u32(*g as u32), &params);
     let big_a = Zeroizing::new(U2048::from_be_slice(&*a_bytes));
 
@@ -88,43 +102,21 @@ pub fn calculate_2fa(
 
     let m1 = h!(&p_xor_g, &h!(&salt1), &h!(&salt2), &g_a, &g_b, &*k_a);
 
-    (m1, g_a)
+    Some((m1, g_a))
+}
+
+/// Generates the secret `a` that [`calculate_2fa`] needs.
+pub fn generate_a() -> Zeroizing<[u8; 256]> {
+    let mut a = Zeroizing::new([0; 256]);
+    getrandom::fill(&mut *a).expect("failed to generate a secure exponent");
+    a
 }
 
 /// Validation for parameters required for Two-Factor authentication.
+///
+/// They have the same requirements as those used to generate authorization keys.
 pub fn check_p_and_g(p: &[u8], g: &i32) -> bool {
-    if !check_p_len(p) {
-        return false;
-    }
-
-    check_p_prime_and_subgroup(p, g)
-}
-
-fn check_p_prime_and_subgroup(p: &[u8], g: &i32) -> bool {
-    if p.is_empty() || p.len() > 256 {
-        return false;
-    }
-    let p_uint = U2048::from_be_slice(&pad_to_256(p));
-
-    let rem = |m: u32| p_uint.rem_limb(NonZero::new(Limb::from_u32(m)).unwrap()).0;
-    let subgroup_ok = match g {
-        2 => rem(8) == 7,
-        3 => rem(3) == 2,
-        4 => true,
-        5 => matches!(rem(5), 1 | 4),
-        6 => matches!(rem(24), 19 | 23),
-        7 => matches!(rem(7), 3 | 5 | 6),
-        _ => return false,
-    };
-    if !subgroup_ok {
-        return false;
-    }
-
-    is_prime(Flavor::Safe, &p_uint)
-}
-
-fn check_p_len(p: &[u8]) -> bool {
-    p.len() == 256
+    check_dh_prime(p, *g)
 }
 
 // SH(data, salt) := H(salt | data | salt)

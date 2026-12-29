@@ -10,7 +10,7 @@ fn check_calculations_1() {
     let a = vec![6];
     let password = vec![7];
 
-    let (m1, g_a) = calculate_2fa(&salt1, &salt2, &p, &g, g_b, a, password);
+    let (m1, g_a) = calculate_2fa(&salt1, &salt2, &p, &g, g_b, a, password).unwrap();
 
     let expected_m1 = vec![
         157, 131, 196, 103, 0, 184, 116, 232, 7, 196, 85, 231, 17, 36, 30, 222, 158, 234, 98, 88,
@@ -106,7 +106,7 @@ fn check_calculations_2() {
     ];
     let password = vec![50, 51, 52, 53, 54, 55];
 
-    let (m1, g_a) = calculate_2fa(&salt1, &salt2, &p, &g, g_b, a, password);
+    let (m1, g_a) = calculate_2fa(&salt1, &salt2, &p, &g, g_b, a, password).unwrap();
 
     let expected_m1 = vec![
         77, 122, 244, 18, 197, 162, 231, 177, 84, 103, 55, 107, 209, 24, 184, 83, 96, 78, 104, 123,
@@ -134,37 +134,36 @@ fn check_calculations_2() {
 }
 
 #[test]
-fn test_check_p_and_g() {
-    // Not prime
-    assert_incorrect_pg(4, 0);
-    // Bad prime
-    assert_incorrect_pg(13, 0);
+fn check_calculations_with_invalid_numbers() {
+    let mut p = pad_to_256(&[47]).to_vec();
+    let calculate = |p: &[u8], g_b: &[u8], a: &[u8]| {
+        calculate_2fa(&[1], &[2], p, &3, g_b.to_vec(), a.to_vec(), [7]).is_some()
+    };
+    assert!(calculate(&p, &[46], &[6]));
 
-    assert_incorrect_pg(11, 2);
-    assert_correct_pg(23, 2);
+    // Nothing is known about a password if it's proved with these.
+    assert!(!calculate(&p, &[], &[6]));
+    assert!(!calculate(&p, &[0], &[6]));
+    assert!(!calculate(&p, &[47], &[6]));
+    assert!(!calculate(&p, &[48], &[6]));
 
-    assert_incorrect_pg(13, 3);
-    assert_correct_pg(47, 3);
+    let long = [1; 257];
+    assert!(!calculate(&p, &long, &[6]));
+    assert!(!calculate(&p, &[5], &long));
+    assert!(!calculate(&long, &[5], &[6]));
 
-    assert_correct_pg(11, 4);
-
-    assert_incorrect_pg(13, 5);
-    assert_correct_pg(11, 5);
-    assert_correct_pg(179, 5);
-
-    assert_incorrect_pg(13, 6);
-    assert_correct_pg(383, 6);
-
-    assert_incorrect_pg(13, 7);
-    assert_correct_pg(479, 7);
-    assert_correct_pg(383, 7);
-    assert_correct_pg(503, 7);
+    p[255] = 48;
+    assert!(!calculate(&p, &[5], &[6]));
 }
 
-fn assert_incorrect_pg(p: u32, g: i32) {
-    assert!(!check_p_prime_and_subgroup(p.to_be_bytes().as_ref(), &g))
+#[test]
+fn check_p_and_g_requires_all_the_bits() {
+    let mut p = [0; 256];
+    p[255] = 47;
+    assert!(!check_p_and_g(&p, &3));
 }
 
-fn assert_correct_pg(p: u32, g: i32) {
-    assert!(check_p_prime_and_subgroup(p.to_be_bytes().as_ref(), &g))
+#[test]
+fn generated_secrets_are_different() {
+    assert_ne!(*generate_a(), *generate_a());
 }
