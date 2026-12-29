@@ -85,10 +85,10 @@ impl Deserializable for Message {
         let msg_id = i64::deserialize(buf)?;
         let seq_no = i32::deserialize(buf)?;
 
-        let len = i32::deserialize(buf)?;
-        assert!(len >= 0);
-        let len = len as usize;
-        assert!(len < Message::MAX_BODY_SIZE);
+        // `MAX_BODY_SIZE` is a limit for what clients send. Answers can be larger, such as a
+        // 1 MiB part of a file.
+        let len = usize::try_from(i32::deserialize(buf)?)
+            .map_err(|_| tl::deserialize::Error::UnexpectedEof)?;
         let mut body = vec![0; len];
         buf.read_exact(&mut body)?;
 
@@ -173,9 +173,8 @@ impl Deserializable for MessageContainer {
             return Err(tl::deserialize::Error::UnexpectedConstructor { id: constructor_id });
         }
 
-        let len = i32::deserialize(buf)?;
-        assert!(len >= 0);
-        let len = len as usize;
+        let len = usize::try_from(i32::deserialize(buf)?)
+            .map_err(|_| tl::deserialize::Error::UnexpectedEof)?;
         let mut messages = Vec::with_capacity(len.min(Self::MAXIMUM_LENGTH));
         for _ in 0..len {
             messages.push(Message::deserialize(buf)?);

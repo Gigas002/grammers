@@ -105,7 +105,7 @@ impl Mtp for Plain {
         if len <= 0 {
             return Err(DeserializeError::NegativeMessageLength { got: len });
         }
-        if (20 + len) as usize > payload.len() {
+        if len as usize > payload.len() - 20 {
             return Err(DeserializeError::TooLongMessageLength {
                 got: len as usize,
                 max_length: payload.len() - 20,
