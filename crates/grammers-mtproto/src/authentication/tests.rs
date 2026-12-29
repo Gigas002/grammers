@@ -170,3 +170,23 @@ fn step3_rejects_wrong_server_nonce_unpadded_answer_and_dh_fail() {
         Err(Error::DhParamsFail)
     ));
 }
+
+// The factorization of a `pq` like these panicked or never returned. Nothing authenticates this
+// reply, so anyone between the client and the server could cause it.
+#[test]
+fn step2_rejects_pq_without_two_factors() {
+    let nonce = [0x11; 16];
+    for pq in [0u64, 1, 101, 18446744073709551557] {
+        let (_, data) = do_step1(&nonce).unwrap();
+        let response = tl::enums::ResPq::Pq(tl::types::ResPq {
+            nonce,
+            server_nonce: [0x33; 16],
+            pq: pq.to_be_bytes().to_vec(),
+            server_public_key_fingerprints: vec![-3414540481677951611],
+        });
+        assert_eq!(
+            do_step2(data, response, &[0x22; 32 + 224]).map(|_| ()),
+            Err(Error::InvalidPq { got: pq })
+        );
+    }
+}

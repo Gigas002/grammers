@@ -87,6 +87,12 @@ pub enum Error {
         size: usize,
     },
 
+    /// The server's PQ number is not the product of two primes.
+    InvalidPq {
+        /// The unexpected number that we got.
+        got: u64,
+    },
+
     /// None of the server fingerprints are known to us.
     UnknownFingerprints {
         /// The list of fingerprint that we got.
@@ -160,6 +166,7 @@ impl fmt::Display for Error {
                 write!(f, "invalid nonce: got {got:?}, expected {expected:?}")
             }
             Self::InvalidPqSize { size } => write!(f, "invalid pq size {size}"),
+            Self::InvalidPq { got } => write!(f, "invalid pq {got}"),
             Self::UnknownFingerprints { fingerprints } => {
                 write!(f, "all server fingerprints are unknown: {fingerprints:?}")
             }
@@ -289,7 +296,7 @@ fn do_step2(
         u64::from_be_bytes(buffer)
     };
 
-    let (p, q) = factorize(pq);
+    let (p, q) = factorize(pq).ok_or(Error::InvalidPq { got: pq })?;
     let new_nonce = {
         let mut buffer = [0; 32];
         buffer.copy_from_slice(&random_bytes[..32]);
