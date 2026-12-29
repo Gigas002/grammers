@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, SystemTime};
 use std::{io, thread};
 
+use grammers_mtproto::authentication::CdnParams;
 use grammers_mtproto::transport::Transport;
 use grammers_mtproto::{MAX_REQUEST_SIZE, mtp};
 use grammers_mtproto::{MsgId, authentication, connection};
@@ -549,17 +550,37 @@ pub async fn connect<T: Transport>(
     generate_auth_key(sender).await
 }
 
+/// Like [`connect`], but to a datacenter of the CDN.
+pub(crate) async fn connect_cdn<T: Transport>(
+    transport: T,
+    addr: ServerAddr,
+    params: CdnParams<'_>,
+) -> Result<Sender<T, mtp::Encrypted>, InvocationError> {
+    let sender = Sender::connect(transport, mtp::Plain::new(), addr).await?;
+    handshake(sender, Some(params)).await
+}
+
 /// Uses the input plain sender to carry the Authorization Key generation process,
 /// and returns an encrypted sender reusing the same connection, transport and buffers.
 pub async fn generate_auth_key<T: Transport>(
+    sender: Sender<T, mtp::Plain>,
+) -> Result<Sender<T, mtp::Encrypted>, InvocationError> {
+    handshake(sender, None).await
+}
+
+async fn handshake<T: Transport>(
     mut sender: Sender<T, mtp::Plain>,
+    cdn: Option<CdnParams<'_>>,
 ) -> Result<Sender<T, mtp::Encrypted>, InvocationError> {
     info!("generating new authorization key...");
     let (request, data) = authentication::step1()?;
     debug!("gen auth key: sending step 1");
     let response = sender.invoke(&request).await?;
     debug!("gen auth key: starting step 2");
-    let (request, data) = authentication::step2(data, response)?;
+    let (request, data) = match cdn {
+        None => authentication::step2(data, response)?,
+        Some(params) => authentication::step2_cdn(data, response, params)?,
+    };
     debug!("gen auth key: sending step 2");
     let response = sender.invoke(&request).await?;
     debug!("gen auth key: starting step 3");

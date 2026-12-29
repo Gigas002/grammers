@@ -3,6 +3,7 @@ use std::net::SocketAddr;
 use grammers_mtproto::transport::Transport;
 use grammers_session::SessionData;
 use grammers_session::storages::MemorySession;
+use grammers_tl_types::Serializable;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -66,6 +67,18 @@ fn dc_option(id: i32, ip_address: &str, port: i32) -> tl::enums::DcOption {
         ip_address: ip_address.to_owned(),
         port,
         secret: None,
+    }
+    .into()
+}
+
+/// What the server says about a datacenter of the CDN.
+fn cdn_dc_option(id: i32, address: SocketAddr) -> tl::enums::DcOption {
+    let tl::enums::DcOption::Option(option) =
+        dc_option(id, &address.ip().to_string(), address.port().into());
+    tl::types::DcOption {
+        cdn: true,
+        r#static: false,
+        ..option
     }
     .into()
 }
@@ -279,4 +292,108 @@ fn first_dropped_update_is_logged() {
     assert_eq!(dropped.record(start), None);
     let later = start + UPDATES_DROPPED_LOG_COOLDOWN;
     assert_eq!(dropped.record(later), Some(3));
+}
+
+#[tokio::test]
+async fn cdn_is_apart_from_a_datacenter_with_the_same_identifier() {
+    let (_main, main_address) = listen().await;
+    let (cdn, cdn_address) = listen().await;
+    let session = session(&[(2, main_address)]);
+    let params = ConnectionParams {
+        retry_policy: Box::new(NoRetries),
+        ..Default::default()
+    };
+    let pool = SenderPool::with_configuration(Arc::clone(&session), 1, params);
+    pool.runner
+        .connector
+        .update_dc_options(&[cdn_dc_option(2, cdn_address)])
+        .await
+        .unwrap();
+    let saved = session.dc_option(2).unwrap().unwrap();
+    assert_eq!(SocketAddr::from(saved.ipv4), main_address);
+
+    tokio::spawn(pool.runner.run());
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = cdn.accept().await.unwrap();
+        // The authorization key of the other one must not be used.
+        assert!(read_is_plain(&mut stream).await);
+    });
+    let request = tl::functions::Ping { ping_id: 1 };
+    let result = pool.handle.invoke_in_cdn(2, &request).await;
+    assert!(matches!(result, Err(InvocationError::Io(_))), "{result:?}");
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn cdn_needs_a_known_address_and_a_small_request() {
+    let pool = start_pool(session(&[(2, "127.0.0.1:1".parse().unwrap())]));
+    pool.set_cdn_keys(2, Vec::new());
+    let request = tl::functions::Ping { ping_id: 1 };
+    let result = pool.invoke_in_cdn(2, &request).await;
+    assert!(
+        matches!(result, Err(InvocationError::InvalidDc)),
+        "{result:?}"
+    );
+
+    let dc = Dc { id: 2, cdn: true };
+    let result = pool.raw_invoke(dc, vec![0; MAX_REQUEST_SIZE]).await;
+    assert!(
+        matches!(result, Err(InvocationError::Dropped(reason)) if reason.contains("large")),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn authorization_keys_of_the_cdn_are_not_used_when_about_to_expire() {
+    const HOUR: Duration = Duration::from_secs(60 * 60);
+
+    let start = Instant::now();
+    let dcs = CdnDcs::default();
+    dcs.set_auth_key(2, [1; 256], start);
+    assert!(dcs.get(2, start).is_none());
+    dcs.set_address(DcOption {
+        id: 2,
+        ipv4: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 443),
+        ipv6: SocketAddrV6::new(Ipv6Addr::LOCALHOST, 443, 0, 0),
+        auth_key: None,
+    });
+
+    let auth_key = |hours| dcs.get(2, start + hours * HOUR).unwrap().0.auth_key;
+    assert_eq!(auth_key(0), Some([1; 256]));
+    // Another connection with the same key doesn't make it last longer.
+    dcs.set_auth_key(2, [1; 256], start + 20 * HOUR);
+    assert_eq!(auth_key(22), Some([1; 256]));
+    assert_eq!(auth_key(23), None);
+    dcs.set_auth_key(2, [2; 256], start + 23 * HOUR);
+    assert_eq!(auth_key(24), Some([2; 256]));
+}
+
+#[test]
+fn requests_to_the_cdn_say_nothing_about_the_device() {
+    let params = ConnectionParams {
+        device_model: "Phone".into(),
+        system_version: "Linux".into(),
+        app_version: "1.2.3".into(),
+        system_lang_code: "ca".into(),
+        lang_code: "ca".into(),
+        ..Default::default()
+    };
+    let query = tl::functions::Ping { ping_id: 1 };
+    let request = tl::functions::InvokeWithLayer {
+        layer: tl::LAYER,
+        query: tl::functions::InitConnection {
+            api_id: 1234,
+            device_model: "n/a".into(),
+            system_version: "n/a".into(),
+            app_version: "1.2.3".into(),
+            system_lang_code: "ca".into(),
+            lang_pack: "".into(),
+            lang_code: "".into(),
+            proxy: None,
+            params: None,
+            query: query.clone(),
+        },
+    };
+    let body = cdn::with_anonymous_header(&query.to_bytes(), 1234, &params);
+    assert_eq!(body, request.to_bytes());
 }

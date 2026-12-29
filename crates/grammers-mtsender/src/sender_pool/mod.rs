@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use std::{fmt, panic};
 
+use grammers_mtproto::authentication::{CdnParams, RsaKey};
 use grammers_mtproto::{MAX_REQUEST_SIZE, mtp, transport};
 use grammers_session::Session;
 use grammers_session::storages::{ErasedSession, erase};
@@ -30,7 +31,12 @@ use tracing::{debug, info, warn};
 
 use crate::configuration::{ConnectionParams, RetryContext, address_candidates};
 use crate::errors::InvocationError;
+use crate::sender::{connect_cdn, generate_random_id};
 use crate::{Sender, ServerAddr, connect, connect_with_auth};
+
+mod cdn;
+
+use cdn::CdnDcs;
 
 /// How long to wait after warning the user that the updates was dropped.
 const UPDATES_DROPPED_LOG_COOLDOWN: Duration = Duration::from_secs(300);
@@ -39,9 +45,16 @@ type InvokeResponse = Vec<u8>;
 
 type EncryptedSender = Sender<Box<dyn transport::Transport + Send>, mtp::Encrypted>;
 
+/// Where a connection goes to. A datacenter of the CDN and another one can have the same identifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Dc {
+    id: i32,
+    cdn: bool,
+}
+
 enum Request {
     Invoke {
-        dc_id: i32,
+        dc: Dc,
         body: Vec<u8>,
         tx: oneshot::Sender<Result<InvokeResponse, InvocationError>>,
     },
@@ -54,6 +67,10 @@ enum Request {
     Disconnect {
         dc_id: i32,
     },
+    SetCdnKeys {
+        dc_id: i32,
+        keys: Vec<RsaKey>,
+    },
     Quit,
 }
 
@@ -63,7 +80,7 @@ struct Rpc {
 }
 
 struct ConnectionInfo {
-    dc_id: i32,
+    dc: Dc,
     rpc_tx: mpsc::UnboundedSender<Rpc>,
     abort_handle: AbortHandle,
 }
@@ -125,6 +142,7 @@ struct Connector {
     session: Arc<ErasedSession>,
     api_id: i32,
     connection_params: ConnectionParams,
+    cdn_dcs: CdnDcs,
     /// Held while saving datacenter options, as this reads them first and connections are made
     /// at the same time.
     save_lock: Mutex<()>,
@@ -151,6 +169,26 @@ impl SenderPoolHandle {
             .and_then(|body| R::Return::from_bytes(&body).map_err(|e| e.into()))
     }
 
+    /// Like [`Self::invoke_in_dc`], but in a datacenter of Telegram's CDN.
+    ///
+    /// They only answer to the requests to download files and to generate them again, and only
+    /// after [`Self::set_cdn_keys`]. Their addresses are known after connecting to any other
+    /// datacenter, or the result is [`InvocationError::InvalidDc`].
+    ///
+    /// These connections don't include information about the user or the device.
+    pub async fn invoke_in_cdn<R: tl::RemoteCall>(
+        &self,
+        dc_id: i32,
+        request: &R,
+    ) -> Result<R::Return, InvocationError> {
+        let dc = Dc {
+            id: dc_id,
+            cdn: true,
+        };
+        let body = self.invoke_with_retries(dc, request.to_bytes()).await?;
+        Ok(R::Return::from_bytes(&body)?)
+    }
+
     /// Communicate with the running [`SenderPoolRunner`] instance
     /// to invoke the serialized request body in the specified datacenter.
     pub async fn raw_invoke_in_dc(
@@ -158,6 +196,14 @@ impl SenderPoolHandle {
         dc_id: i32,
         body: Vec<u8>,
     ) -> Result<InvokeResponse, InvocationError> {
+        let dc = Dc {
+            id: dc_id,
+            cdn: false,
+        };
+        self.raw_invoke(dc, body).await
+    }
+
+    async fn raw_invoke(&self, dc: Dc, body: Vec<u8>) -> Result<InvokeResponse, InvocationError> {
         if body.len() > MAX_REQUEST_SIZE {
             return Err(InvocationError::Dropped("request body is too large"));
         }
@@ -169,7 +215,7 @@ impl SenderPoolHandle {
 
         let (tx, rx) = oneshot::channel();
         self.0
-            .send(Request::Invoke { dc_id, body, tx })
+            .send(Request::Invoke { dc, body, tx })
             .map_err(|_| InvocationError::Dropped("SenderPoolRunner was dropped at send"))?;
         rx.await
             .map_err(|_| InvocationError::Dropped("SenderPoolRunner was dropped during receive"))?
@@ -186,6 +232,15 @@ impl SenderPoolHandle {
         self.0.send(Request::Disconnect { dc_id }).is_ok()
     }
 
+    /// Communicate with the running [`SenderPoolRunner`] instance to replace the keys
+    /// that a datacenter of Telegram's CDN can use to prove its identity.
+    ///
+    /// They're in the response to [`tl::functions::help::GetCdnConfig`], and can be read with
+    /// [`RsaKey::from_pem`].
+    pub fn set_cdn_keys(&self, dc_id: i32, keys: Vec<RsaKey>) -> bool {
+        self.0.send(Request::SetCdnKeys { dc_id, keys }).is_ok()
+    }
+
     /// Communicate with the running [`SenderPoolRunner`] instance
     /// to drop all active connections and gracefully stop running.
     pub fn quit(&self) -> bool {
@@ -198,11 +253,23 @@ impl SenderPoolHandle {
         dc_id: i32,
         request_body: Vec<u8>,
     ) -> Result<Vec<u8>, InvocationError> {
+        let dc = Dc {
+            id: dc_id,
+            cdn: false,
+        };
+        self.invoke_with_retries(dc, request_body).await
+    }
+
+    async fn invoke_with_retries(
+        &self,
+        dc: Dc,
+        request_body: Vec<u8>,
+    ) -> Result<Vec<u8>, InvocationError> {
         let mut fail_count = NonZeroU32::new(1).unwrap();
         let mut slept_so_far = Duration::default();
 
         loop {
-            match self.raw_invoke_in_dc(dc_id, request_body.clone()).await {
+            match self.raw_invoke(dc, request_body.clone()).await {
                 Ok(response) => break Ok(response),
                 Err(e) => {
                     let error_info = format!("{}", e);
@@ -299,6 +366,7 @@ impl SenderPool {
                     session: Arc::clone(&session),
                     api_id,
                     connection_params,
+                    cdn_dcs: CdnDcs::default(),
                     save_lock: Mutex::new(()),
                 }),
                 request_rx,
@@ -353,12 +421,25 @@ impl SenderPoolRunner {
 
     async fn process_request(&mut self, request: Request) -> ControlFlow<()> {
         match request {
-            Request::Invoke { dc_id, body, tx } => {
+            Request::Invoke { dc, mut body, tx } => {
+                if dc.cdn {
+                    let Connector {
+                        api_id,
+                        connection_params,
+                        ..
+                    } = &*self.connector;
+                    body = cdn::with_anonymous_header(&body, *api_id, connection_params);
+                    if body.len() > MAX_REQUEST_SIZE {
+                        let error = InvocationError::Dropped("request body is too large");
+                        let _ = tx.send(Err(error));
+                        return ControlFlow::Continue(());
+                    }
+                }
                 let mut rpc = Rpc { body, tx };
                 if let Some(connection) = self
                     .connections
                     .iter()
-                    .find(|connection| connection.dc_id == dc_id && !connection.rpc_tx.is_closed())
+                    .find(|connection| connection.dc == dc && !connection.rpc_tx.is_closed())
                 {
                     match connection.rpc_tx.send(rpc) {
                         Ok(()) => return ControlFlow::Continue(()),
@@ -366,7 +447,7 @@ impl SenderPoolRunner {
                         Err(mpsc::error::SendError(unsent)) => rpc = unsent,
                     }
                 }
-                self.start_connection(dc_id, rpc);
+                self.start_connection(dc, rpc);
                 ControlFlow::Continue(())
             }
             Request::CheckRetry {
@@ -394,7 +475,7 @@ impl SenderPoolRunner {
             }
             Request::Disconnect { dc_id } => {
                 self.connections.retain(|connection| {
-                    if connection.dc_id == dc_id {
+                    if connection.dc.id == dc_id {
                         connection.abort_handle.abort();
                         false
                     } else {
@@ -403,23 +484,33 @@ impl SenderPoolRunner {
                 });
                 ControlFlow::Continue(())
             }
+            Request::SetCdnKeys { dc_id, keys } => {
+                self.connector.cdn_dcs.set_rsa_keys(dc_id, keys);
+                ControlFlow::Continue(())
+            }
             Request::Quit => ControlFlow::Break(()),
         }
     }
 
     /// Connecting can take long or never finish, so it's also done in the connection's own task.
     /// Otherwise, a single datacenter could stop the requests to all of them.
-    fn start_connection(&mut self, dc_id: i32, rpc: Rpc) {
+    fn start_connection(&mut self, dc: Dc, rpc: Rpc) {
         let (rpc_tx, rpc_rx) = mpsc::unbounded_channel();
+        let updates_tx = if dc.cdn {
+            // They have none to send, so nobody receives them.
+            mpsc::channel(1).0
+        } else {
+            self.updates_tx.clone()
+        };
         let abort_handle = self.connection_pool.spawn(run_connection(
             Arc::clone(&self.connector),
-            dc_id,
+            dc,
             vec![rpc],
             rpc_rx,
-            self.updates_tx.clone(),
+            updates_tx,
         ));
         self.connections.push(ConnectionInfo {
-            dc_id,
+            dc,
             rpc_tx,
             abort_handle,
         });
@@ -428,22 +519,37 @@ impl SenderPoolRunner {
 
 impl Connector {
     /// Connects to a datacenter, and returns whether it's the home datacenter too.
-    async fn connect(&self, dc_id: i32) -> Result<(EncryptedSender, bool), InvocationError> {
+    async fn connect(&self, dc: Dc) -> Result<(EncryptedSender, bool), InvocationError> {
+        let dc_id = dc.id;
+        if dc.cdn {
+            let (dc_option, rsa_keys) = self
+                .cdn_dcs
+                .get(dc_id, Instant::now())
+                .ok_or(InvocationError::InvalidDc)?;
+            let (sender, _) = self.connect_sender(&dc_option, Some(&rsa_keys)).await?;
+            self.cdn_dcs
+                .set_auth_key(dc_id, sender.auth_key(), Instant::now());
+            return Ok((sender, false));
+        }
+
         let dc_option = match self.session.dc_option(dc_id)? {
             Some(x) => x,
             None => return Err(InvocationError::InvalidDc),
         };
 
-        let (sender, remote_config) = self.connect_sender(&dc_option).await?;
-        self.save_connection(dc_option, sender.auth_key(), &remote_config.dc_options)
+        let (sender, dc_options) = self.connect_sender(&dc_option, None).await?;
+        self.save_connection(dc_option, sender.auth_key(), &dc_options)
             .await?;
         Ok((sender, dc_id == self.session.home_dc_id()?))
     }
 
+    /// Connects to a datacenter, which is of the CDN if there are keys for it, and returns the
+    /// datacenters in its configuration.
     async fn connect_sender(
         &self,
         dc_option: &DcOption,
-    ) -> Result<(EncryptedSender, tl::types::Config), InvocationError> {
+        cdn_keys: Option<&[RsaKey]>,
+    ) -> Result<(EncryptedSender, Vec<enums::DcOption>), InvocationError> {
         let addresses = address_candidates(
             dc_option,
             self.connection_params.use_ipv6,
@@ -511,26 +617,46 @@ impl Connector {
                 #[cfg(not(feature = "proxy"))]
                 let addr = || ServerAddr::Tcp { address };
 
+                let connect_with_new_key = async || {
+                    let transport = make_transport()?;
+                    let Some(keys) = cdn_keys else {
+                        return connect(transport, addr()).await;
+                    };
+                    let params = CdnParams {
+                        keys,
+                        dc_id: dc_option.id,
+                        expires_in: cdn::KEY_EXPIRES_IN,
+                    };
+                    connect_cdn(transport, addr(), params).await
+                };
+                let init = async |sender: &mut EncryptedSender| {
+                    if cdn_keys.is_some() {
+                        // They don't answer to the other one. This also tells if the key is known.
+                        let ping_id = generate_random_id();
+                        sender.invoke(&tl::functions::Ping { ping_id }).await?;
+                        return Ok(Vec::new());
+                    }
+                    let enums::Config::Config(config) = sender.invoke(&init_connection).await?;
+                    Ok(config.dc_options)
+                };
+
                 let attempt = async {
                     let mut sender = match dc_option.auth_key {
                         Some(auth_key) => {
                             connect_with_auth(make_transport()?, addr(), auth_key).await?
                         }
-                        None => connect(make_transport()?, addr()).await?,
+                        None => connect_with_new_key().await?,
                     };
-
-                    let enums::Config::Config(remote_config) =
-                        match sender.invoke(&init_connection).await {
-                            Ok(config) => config,
-                            Err(InvocationError::Transport(transport::Error::BadStatus {
-                                status: 404,
-                            })) => {
-                                sender = connect(make_transport()?, addr()).await?;
-                                sender.invoke(&init_connection).await?
-                            }
-                            Err(e) => return Err(e),
-                        };
-                    Ok((sender, remote_config))
+                    let dc_options = match init(&mut sender).await {
+                        Err(InvocationError::Transport(transport::Error::BadStatus {
+                            status: 404,
+                        })) => {
+                            sender = connect_with_new_key().await?;
+                            init(&mut sender).await?
+                        }
+                        result => result?,
+                    };
+                    Ok((sender, dc_options))
                 };
 
                 let connect_timeout = self.connection_params.connect_timeout;
@@ -585,17 +711,20 @@ impl Connector {
         for option in dc_options
             .iter()
             .map(|tl::enums::DcOption::Option(option)| option)
-            .filter(|option| !option.media_only && !option.tcpo_only && option.r#static)
+            .filter(|option| !option.media_only && !option.tcpo_only)
+            .filter(|option| option.r#static || option.cdn)
         {
-            let mut dc_option = self
-                .session
-                .dc_option(option.id)?
-                .unwrap_or_else(|| DcOption {
-                    id: option.id,
-                    ipv4: SocketAddrV4::new(Ipv4Addr::from_bits(0), 0),
-                    ipv6: SocketAddrV6::new(Ipv6Addr::from_bits(0), 0, 0, 0),
-                    auth_key: None,
-                });
+            let known = if option.cdn {
+                self.cdn_dcs.address(option.id)
+            } else {
+                self.session.dc_option(option.id)?
+            };
+            let mut dc_option = known.unwrap_or_else(|| DcOption {
+                id: option.id,
+                ipv4: SocketAddrV4::new(Ipv4Addr::from_bits(0), 0),
+                ipv6: SocketAddrV6::new(Ipv6Addr::from_bits(0), 0, 0, 0),
+                auth_key: None,
+            });
             if option.ipv6 {
                 let Ok(ip) = option.ip_address.parse() else {
                     warn!(?option, "ignoring datacenter with an invalid IPv6 address");
@@ -617,7 +746,11 @@ impl Connector {
                     )
                 }
             }
-            self.session.set_dc_option(&dc_option).await?;
+            if option.cdn {
+                self.cdn_dcs.set_address(dc_option);
+            } else {
+                self.session.set_dc_option(&dc_option).await?;
+            }
         }
         Ok(())
     }
@@ -648,12 +781,12 @@ impl DroppedUpdates {
 /// Connects to a datacenter and runs the connection until it fails, or until the pool drops it.
 async fn run_connection(
     connector: Arc<Connector>,
-    dc_id: i32,
+    dc: Dc,
     mut queued: Vec<Rpc>,
     mut rpc_rx: mpsc::UnboundedReceiver<Rpc>,
     updates: mpsc::Sender<UpdatesLike>,
 ) {
-    let mut connecting = pin!(connector.connect(dc_id));
+    let mut connecting = pin!(connector.connect(dc));
     let result = loop {
         tokio::select! {
             result = &mut connecting => break result,
@@ -755,9 +888,9 @@ async fn run_sender(
 impl fmt::Debug for Request {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Invoke { dc_id, body, tx } => f
+            Self::Invoke { dc, body, tx } => f
                 .debug_struct("Invoke")
-                .field("dc_id", dc_id)
+                .field("dc", dc)
                 .field(
                     "request",
                     &body[..4]
@@ -782,6 +915,11 @@ impl fmt::Debug for Request {
             Self::Disconnect { dc_id } => {
                 f.debug_struct("Disconnect").field("dc_id", dc_id).finish()
             }
+            Self::SetCdnKeys { dc_id, keys } => f
+                .debug_struct("SetCdnKeys")
+                .field("dc_id", dc_id)
+                .field("keys", keys)
+                .finish(),
             Self::Quit => write!(f, "Quit"),
         }
     }
