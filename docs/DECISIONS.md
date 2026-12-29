@@ -5,6 +5,7 @@
   - Reviewed `xD-Mohamed/grammers` for ideas: static/compact TL framing, encryption-only obfuscated CTR schedule optimization, HTTP & MTProto proxy support, and loopback sender testing.
 - **2026-12-25 — Constant-time `crypto-bigint` + `zeroize` over `num-bigint` / `glass_pumpkin`**:
   - Replaces heap-allocated variable-time `num-bigint` and `glass_pumpkin` in RSA, DH, 2FA SRP, and prime checks with `crypto-bigint` + `zeroize`, comparing against original test vectors and negative MTProto security checks.
+  - The prime that Telegram uses is built in, as in TDLib, and only others are tested: proving it takes 42 ms for every new authorization key and password. A test still proves that the constant is a safe prime.
 - **2026-12-25 — `rusqlite` default storage (system `libsqlite3`) + optional `turso`**:
   - Replaces `libsql` in `grammers-session` with `rusqlite` (default `sqlite-storage`, linked to system `libsqlite3`) and optional `turso-storage` (`turso`, `default-features = false`), sharing one storage test suite.
 - **2026-12-25 — Optional client/sender/TL metadata crates & CDN error handling**:

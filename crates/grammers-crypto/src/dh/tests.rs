@@ -27,6 +27,12 @@ fn check_dh_prime_accepts_telegram_safe_prime() {
 }
 
 #[test]
+fn known_prime_is_safe() {
+    assert_eq!(KNOWN_PRIME, U2048::from_be_slice(&TELEGRAM_SAFE_PRIME));
+    assert!(is_prime(Flavor::Safe, &KNOWN_PRIME));
+}
+
+#[test]
 fn check_dh_prime_rejects_invalid_inputs() {
     // Wrong length.
     assert!(!check_dh_prime(&TELEGRAM_SAFE_PRIME[..255], 3));
