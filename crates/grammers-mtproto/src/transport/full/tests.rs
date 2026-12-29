@@ -137,3 +137,15 @@ fn unpack_bad_status() {
         Err(Error::BadStatus { status: 404 })
     );
 }
+
+// Negating the status overflowed, which panics in debug builds.
+#[test]
+fn unpack_accepts_the_lowest_status() {
+    let mut transport = Full::new();
+    assert_eq!(
+        transport.unpack(&mut i32::MIN.to_le_bytes()),
+        Err(Error::BadStatus {
+            status: 0x8000_0000
+        })
+    );
+}
