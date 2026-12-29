@@ -20,8 +20,8 @@ use tracing::warn;
 use turso::{Builder, Connection, Database, Row, Value, params};
 
 use super::sql_common::{
-    FORGET_OTHER_SELF, PeerSubtype, V1_TABLES, V2_MIGRATIONS, VERSION, decode_peer_info,
-    encode_peer_subtype, restrict_file_permissions,
+    FORGET_OTHER_SELF, HAS_V2_MIGRATIONS, PeerSubtype, V1_TABLES, V2_MIGRATIONS, VERSION,
+    decode_peer_info, encode_peer_subtype, restrict_file_permissions,
 };
 #[cfg(feature = "encrypted-storage")]
 use super::sql_common::{
@@ -190,8 +190,16 @@ impl TursoDb {
         if user_version == 1 {
             self.conn.execute("BEGIN IMMEDIATE", ()).await?;
             let result: Result<(), TursoSessionError> = async {
-                for ddl in V2_MIGRATIONS {
-                    self.conn.execute(ddl, ()).await?;
+                let mut rows = self.conn.query(HAS_V2_MIGRATIONS, ()).await?;
+                let migrated = match rows.next().await? {
+                    Some(row) => col_i64(&row, 0)? != 0,
+                    None => false,
+                };
+                drop(rows);
+                if !migrated {
+                    for ddl in V2_MIGRATIONS {
+                        self.conn.execute(ddl, ()).await?;
+                    }
                 }
                 Ok(())
             }

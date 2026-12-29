@@ -19,8 +19,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tracing::warn;
 
 use super::sql_common::{
-    FORGET_OTHER_SELF, PeerSubtype, V1_TABLES, V2_MIGRATIONS, VERSION, decode_peer_info,
-    encode_peer_subtype, restrict_file_permissions,
+    FORGET_OTHER_SELF, HAS_V2_MIGRATIONS, PeerSubtype, V1_TABLES, V2_MIGRATIONS, VERSION,
+    decode_peer_info, encode_peer_subtype, restrict_file_permissions,
 };
 #[cfg(feature = "encrypted-storage")]
 use super::sql_common::{
@@ -160,8 +160,10 @@ impl Database {
 
     fn migrate_v1_to_v2(&mut self) -> Result<(), SqliteSessionError> {
         let tx = self.conn.transaction()?;
-        for ddl in V2_MIGRATIONS {
-            tx.execute(ddl, [])?;
+        if tx.query_row(HAS_V2_MIGRATIONS, [], |row| row.get::<_, i64>(0))? == 0 {
+            for ddl in V2_MIGRATIONS {
+                tx.execute(ddl, [])?;
+            }
         }
         tx.commit()?;
         Ok(())

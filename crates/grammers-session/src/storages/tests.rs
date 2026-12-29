@@ -13,11 +13,11 @@ use std::sync::Arc;
 #[cfg(any(feature = "sqlite-storage", feature = "turso-storage"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(feature = "sqlite-storage")]
-use crate::storages::SqliteSession;
-#[cfg(feature = "turso-storage")]
-use crate::storages::TursoSession;
 use crate::storages::{MemorySession, erase};
+#[cfg(feature = "sqlite-storage")]
+use crate::storages::{SqliteSession, SqliteSessionError};
+#[cfg(feature = "turso-storage")]
+use crate::storages::{TursoSession, TursoSessionError};
 use crate::types::{
     ChannelKind, ChannelState, DcOption, PeerAuth, PeerId, PeerInfo, PeerRef, UpdateState,
     UpdatesState,
@@ -468,7 +468,7 @@ fn assert_no_raw_bytes_on_disk(db_path: &std::path::Path, needle: &[u8], label: 
 #[cfg(all(feature = "sqlite-storage", feature = "encrypted-storage"))]
 #[test]
 fn sqlite_encrypted_session_hides_secrets_rotates_and_migrates() {
-    use crate::storages::{AeadError, SqliteSessionError};
+    use crate::storages::AeadError;
 
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -644,7 +644,7 @@ fn sqlite_encrypted_session_hides_secrets_rotates_and_migrates() {
 #[cfg(all(feature = "turso-storage", feature = "encrypted-storage"))]
 #[test]
 fn turso_encrypted_session_hides_secrets_rotates_and_migrates() {
-    use crate::storages::{AeadError, TursoSessionError};
+    use crate::storages::AeadError;
 
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -920,4 +920,61 @@ fn encrypting_sqlite_session_leaves_no_secrets() {
 #[test]
 fn encrypting_turso_session_leaves_no_secrets() {
     assert_encrypting_leaves_no_secrets!(TursoSession);
+}
+
+#[cfg(feature = "sqlite-storage")]
+async fn set_sqlite_version(path: &std::path::Path, version: i64) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    conn.pragma_update(None, "user_version", version).unwrap();
+}
+
+#[cfg(feature = "turso-storage")]
+async fn set_turso_version(path: &std::path::Path, version: i64) {
+    let builder = turso::Builder::new_local(path.to_str().unwrap());
+    let conn = builder.build().await.unwrap().connect().unwrap();
+    let sql = format!("PRAGMA user_version = {version}");
+    conn.execute(&sql, ()).await.unwrap();
+}
+
+/// Opens a session with a different version than the one it really has.
+#[cfg(any(feature = "sqlite-storage", feature = "turso-storage"))]
+macro_rules! open_with_version {
+    ($session:ident, $set_version:ident, $version:expr) => {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let tmp = TempDbFile::new(concat!("version-", stringify!($session)));
+                let peer = PeerInfo::Chat { id: 1 };
+                {
+                    let session = $session::open(&tmp.0).await.unwrap();
+                    session.cache_peer(peer.clone()).await.unwrap();
+                }
+                $set_version(&tmp.0, $version).await;
+                let session = $session::open(&tmp.0).await?;
+                assert_eq!(session.peer(peer.id()).await.unwrap(), Some(peer));
+                Ok(())
+            })
+    };
+}
+
+#[cfg(feature = "sqlite-storage")]
+#[test]
+fn sqlite_finishes_interrupted_migrations() {
+    for version in [0, 1] {
+        let result: Result<(), SqliteSessionError> =
+            open_with_version!(SqliteSession, set_sqlite_version, version);
+        result.unwrap();
+    }
+}
+
+#[cfg(feature = "turso-storage")]
+#[test]
+fn turso_finishes_interrupted_migrations() {
+    for version in [0, 1] {
+        let result: Result<(), TursoSessionError> =
+            open_with_version!(TursoSession, set_turso_version, version);
+        result.unwrap();
+    }
 }

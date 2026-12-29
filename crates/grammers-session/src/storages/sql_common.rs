@@ -50,6 +50,11 @@ pub(crate) const V2_MIGRATIONS: &[&str] = &["ALTER TABLE peer_info ADD COLUMN se
 pub(crate) const FORGET_OTHER_SELF: &str =
     "UPDATE peer_info SET subtype = subtype & ~?1 WHERE subtype & ?1 AND peer_id != ?2";
 
+/// Whether [`V2_MIGRATIONS`] are already applied. The version is updated after them, so if that was
+/// interrupted, they are, but the version says otherwise.
+pub(crate) const HAS_V2_MIGRATIONS: &str =
+    "SELECT COUNT(*) FROM pragma_table_info('peer_info') WHERE name = 'sealed_hash'";
+
 #[repr(u8)]
 pub(crate) enum PeerSubtype {
     UserSelf = 1,
