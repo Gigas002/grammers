@@ -586,7 +586,7 @@ impl Client {
     }
 
     /// What a message replies to in that peer, which also says in which topic it is.
-    async fn raw_reply_to(
+    pub(super) async fn raw_reply_to(
         &self,
         peer: PeerRef,
         options: &SendOptions,

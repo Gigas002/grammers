@@ -15,7 +15,7 @@ use grammers_session::types::PeerRef;
 use grammers_tl_types as tl;
 
 use super::bots::InlineResult;
-use crate::message::ReplyTo;
+use crate::message::SendOptions;
 use crate::utils::generate_random_id;
 
 /// Classification of a Telegram inline bot result across all 12 standard kinds.
@@ -38,13 +38,45 @@ pub enum InlineResultKind {
 }
 
 /// Options for sending an inline bot result via [`InlineResult::send_with_options`].
+///
+/// # Examples
+///
+/// ```
+/// use grammers_client::client::InlineSendOptions;
+/// use grammers_client::message::SendOptions;
+///
+/// let options = InlineSendOptions::new()
+///     .hide_via(true)
+///     .options(SendOptions::new().silent(true).reply(123));
+/// ```
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InlineSendOptions {
-    pub silent: bool,
-    pub background: bool,
-    pub clear_draft: bool,
-    pub hide_via: bool,
-    pub reply_to: Option<ReplyTo>,
+    hide_via: bool,
+    options: SendOptions,
+}
+
+impl InlineSendOptions {
+    /// The options that results have by default.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether to not show that the message comes from the bot.
+    ///
+    /// This only works with the bots for GIFs, images and places in the configuration of Telegram.
+    pub fn hide_via(mut self, hide_via: bool) -> Self {
+        self.hide_via = hide_via;
+        self
+    }
+
+    /// The options that are common to all messages.
+    ///
+    /// Results can't be protected, repeated, sent with an effect, sent faster by paying, or change the
+    /// order of sticker sets, so those aren't used.
+    pub fn options(mut self, options: SendOptions) -> Self {
+        self.options = options;
+        self
+    }
 }
 
 /// Classify a Telegram inline bot result from its `type` string and optional media document.
@@ -132,27 +164,29 @@ impl InlineResult {
         }
     }
 
-    /// Send this inline result to `peer` with explicit [`InlineSendOptions`] (e.g. `silent`, `reply_to`).
+    /// Send this inline result to `peer` with explicit [`InlineSendOptions`].
     pub async fn send_with_options<C: Into<PeerRef>>(
         &self,
         peer: C,
         options: InlineSendOptions,
     ) -> Result<(), InvocationError> {
+        let peer = peer.into();
+        let InlineSendOptions { hide_via, options } = options;
         self.client
             .invoke(&tl::functions::messages::SendInlineBotResult {
                 silent: options.silent,
                 background: options.background,
                 clear_draft: options.clear_draft,
-                hide_via: options.hide_via,
-                peer: peer.into().into(),
-                reply_to: options.reply_to.as_ref().map(ReplyTo::to_raw),
+                hide_via,
+                peer: peer.into(),
+                reply_to: self.client.raw_reply_to(peer, &options).await?,
                 random_id: generate_random_id(),
                 query_id: self.query_id,
                 id: self.id().to_string(),
-                schedule_date: None,
-                send_as: None,
+                schedule_date: options.schedule_date,
+                send_as: options.send_as.map(Into::into),
                 quick_reply_shortcut: None,
-                allow_paid_stars: None,
+                allow_paid_stars: options.paid_stars,
             })
             .await
             .map(drop)

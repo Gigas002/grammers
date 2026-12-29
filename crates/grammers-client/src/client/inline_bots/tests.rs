@@ -1,4 +1,8 @@
+use grammers_tl_types::{Deserializable, Serializable};
+
 use super::*;
+use crate::client::tests::{all_options, chat};
+use crate::test_server;
 
 #[test]
 fn classify_all_inline_result_kinds() {
@@ -57,4 +61,45 @@ fn classify_all_inline_result_kinds() {
         classify_inline_result("custom", false, None),
         InlineResultKind::Other("custom".into())
     );
+}
+
+#[tokio::test]
+async fn results_are_sent_with_every_option() {
+    let client = test_server::client(|_, request| {
+        let request =
+            tl::functions::messages::SendInlineBotResult::from_boxed_bytes(request).unwrap();
+        assert!(request.silent && request.background && request.clear_draft && request.hide_via);
+        assert_eq!((request.query_id, request.id.as_str()), (3, "a"));
+        assert_eq!(request.reply_to, all_options().raw_reply_to(true));
+        assert_eq!(request.schedule_date, Some(1000));
+        assert_eq!(request.send_as, Some(chat().into()));
+        assert_eq!(request.allow_paid_stars, Some(9));
+        Ok(tl::enums::Updates::TooLong.to_bytes())
+    })
+    .await;
+    let result = InlineResult {
+        raw: tl::types::BotInlineMediaResult {
+            id: "a".to_string(),
+            r#type: "photo".to_string(),
+            photo: None,
+            document: None,
+            title: None,
+            description: None,
+            send_message: tl::types::BotInlineMessageMediaAuto {
+                invert_media: false,
+                message: String::new(),
+                entities: None,
+                reply_markup: None,
+            }
+            .into(),
+        }
+        .into(),
+        client,
+        query_id: 3,
+    };
+
+    let options = InlineSendOptions::new()
+        .hide_via(true)
+        .options(all_options());
+    result.send_with_options(chat(), options).await.unwrap();
 }

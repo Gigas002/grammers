@@ -26,7 +26,7 @@ use crate::update::Update;
 
 const CHAT: i64 = 10;
 
-fn chat() -> PeerRef {
+pub(super) fn chat() -> PeerRef {
     PeerId::chat_unchecked(CHAT).to_ambient_ref()
 }
 
@@ -849,7 +849,7 @@ async fn messages_and_albums_are_sent_as_replies() {
 }
 
 /// Every option, with a value that isn't the one by default.
-fn all_options() -> SendOptions {
+pub(super) fn all_options() -> SendOptions {
     SendOptions::new()
         .background(true)
         .clear_draft(true)
