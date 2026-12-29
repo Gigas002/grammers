@@ -21,6 +21,9 @@ use super::common::{
 /// Supports `**bold**`, `__strong__`, `*italics*`, `_cursive_`, `~~strike~~`, `||spoiler||`,
 /// `` `code` ``, fenced code blocks, `[links](url)`, `[mentions](tg://user?id=123)`, and
 /// `> blockquotes`. Malformed inputs never panic.
+///
+/// What Telegram has no formatting for is kept as text: line breaks, HTML, and the markers of
+/// lists. Headings are only separated from what follows.
 pub fn parse_markdown_message(message: &str) -> (String, Vec<tl::enums::MessageEntity>) {
     let mut text = String::with_capacity(message.len());
     let mut entities = Vec::new();
@@ -29,6 +32,8 @@ pub fn parse_markdown_message(message: &str) -> (String, Vec<tl::enums::MessageE
     let length = 0;
     let mut spoiler_open = false;
     let mut in_code_block = false;
+    // The number of the next item of every list that is open, unless they're unordered.
+    let mut lists = Vec::<Option<u64>>::new();
 
     let options = Options::ENABLE_STRIKETHROUGH;
     Parser::new_ext(message, options).for_each(|event| match event {
@@ -92,6 +97,7 @@ pub fn parse_markdown_message(message: &str) -> (String, Vec<tl::enums::MessageE
 
         // > blockquote
         Event::Start(Tag::BlockQuote(_)) => {
+            offset += end_line(&mut text);
             entities.push(
                 tl::types::MessageEntityBlockquote {
                     offset,
@@ -151,6 +157,7 @@ pub fn parse_markdown_message(message: &str) -> (String, Vec<tl::enums::MessageE
         // ```lang\npre```
         Event::Start(Tag::CodeBlock(kind)) => {
             in_code_block = true;
+            offset += end_line(&mut text);
             let lang = match kind {
                 CodeBlockKind::Indented => "".to_string(),
                 CodeBlockKind::Fenced(lang) => lang.to_string(),
@@ -169,15 +176,50 @@ pub fn parse_markdown_message(message: &str) -> (String, Vec<tl::enums::MessageE
             in_code_block = false;
             update_entity_len!(Pre(offset) in entities);
         }
-        // "\\\n"
-        Event::HardBreak => {
+        // "\n" or "\\\n"
+        Event::SoftBreak | Event::HardBreak => {
             text.push('\n');
             offset += 1;
         }
         // "\n\n"
-        Event::End(TagEnd::Paragraph) => {
+        Event::End(TagEnd::Paragraph | TagEnd::Heading(_)) => {
             text.push_str("\n\n");
             offset += 2;
+        }
+
+        // <html>
+        Event::Html(string) | Event::InlineHtml(string) => {
+            text.push_str(&string);
+            offset += telegram_string_len(&string);
+        }
+
+        // - list
+        Event::Start(Tag::List(first)) => {
+            offset += end_line(&mut text);
+            lists.push(first);
+        }
+        Event::End(TagEnd::List(_)) => {
+            lists.pop();
+            if lists.is_empty() && text.ends_with('\n') && !text.ends_with("\n\n") {
+                text.push('\n');
+                offset += 1;
+            }
+        }
+        Event::Start(Tag::Item) => {
+            let indentation = "  ".repeat(lists.len().saturating_sub(1));
+            let marker = match lists.last_mut() {
+                Some(Some(number)) => {
+                    let marker = format!("{indentation}{number}. ");
+                    *number += 1;
+                    marker
+                }
+                _ => format!("{indentation}- "),
+            };
+            text.push_str(&marker);
+            offset += telegram_string_len(&marker);
+        }
+        Event::End(TagEnd::Item) => {
+            offset += end_line(&mut text);
         }
         _ => {}
     });
@@ -187,8 +229,48 @@ pub fn parse_markdown_message(message: &str) -> (String, Vec<tl::enums::MessageE
         entities.retain(|e| !matches!(e, tl::enums::MessageEntity::Spoiler(s) if s.length == 0));
     }
 
+    // Entities can't be longer than the text.
     text.truncate(text.trim_end().len());
+    let end = telegram_string_len(&text);
+    entities.retain_mut(|entity| {
+        let (offset, length) = entity_range_mut(entity);
+        *length = (*length).min(end - *offset);
+        *length > 0
+    });
     (text, entities)
+}
+
+/// The offset and length of any of the entities that can be parsed.
+fn entity_range_mut(entity: &mut tl::enums::MessageEntity) -> (&mut i32, &mut i32) {
+    macro_rules! range {
+        ($($kind:ident),+) => {
+            match entity {
+                $(tl::enums::MessageEntity::$kind(e) => (&mut e.offset, &mut e.length),)+
+                _ => unreachable!("the parser does not create other entities"),
+            }
+        };
+    }
+    range!(
+        Bold,
+        Italic,
+        Code,
+        Pre,
+        TextUrl,
+        MentionName,
+        Strike,
+        Blockquote,
+        Spoiler
+    )
+}
+
+/// Ends the current line, and returns by how much the text grew.
+fn end_line(text: &mut String) -> i32 {
+    if text.is_empty() || text.ends_with('\n') {
+        0
+    } else {
+        text.push('\n');
+        1
+    }
 }
 
 /// Combine plain text and the list of formatting entities understood by Telegram into CommonMark-compliant markdown.
@@ -237,14 +319,20 @@ pub fn generate_markdown_message(message: &str, entities: &[tl::enums::MessageEn
                 insertions.push((after(i, 0, e.offset + e.length), Segment::Fixed("`")));
             }
             ME::Pre(e) => {
+                // The fence must be in its own line.
+                let last = i64::from(e.offset) + i64::from(e.length) - 1;
+                let last = usize::try_from(last).ok();
+                let ends_line = last.and_then(|last| message.encode_utf16().nth(last))
+                    == Some(u16::from(b'\n'));
+                let fence = if ends_line { "```\n" } else { "\n```\n" };
                 if e.language.is_empty() {
                     insertions.push((before(i, 0, e.offset), Segment::Fixed("```\n")));
-                    insertions.push((after(i, 0, e.offset + e.length), Segment::Fixed("```\n")));
+                    insertions.push((after(i, 0, e.offset + e.length), Segment::Fixed(fence)));
                 } else {
                     insertions.push((before(i, 0, e.offset), Segment::Fixed("```")));
                     insertions.push((before(i, 1, e.offset), Segment::String(&e.language)));
                     insertions.push((before(i, 2, e.offset), Segment::Fixed("\n")));
-                    insertions.push((after(i, 0, e.offset + e.length), Segment::Fixed("```\n")));
+                    insertions.push((after(i, 0, e.offset + e.length), Segment::Fixed(fence)));
                 }
             }
             ME::TextUrl(e) => {

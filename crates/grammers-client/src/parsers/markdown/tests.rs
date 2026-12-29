@@ -249,3 +249,50 @@ fn malformed_mention_and_zero_user_id_never_panic() {
     let out = generate_markdown_message("🦀x", &bad_offsets);
     assert!(out.contains("🦀"));
 }
+
+#[test]
+fn parse_keeps_lines_and_blocks_apart() {
+    for (markdown, expected) in [
+        ("one\ntwo", "one\ntwo"),
+        ("one\\\ntwo", "one\ntwo"),
+        ("# Title\ntext", "Title\n\ntext"),
+        ("> one\n> two\n\nthree", "one\ntwo\n\nthree"),
+        ("- a\n- b\n\nend", "- a\n- b\n\nend"),
+        ("* a\n  1. b\n  2. c\n* d", "- a\n  1. b\n  2. c\n- d"),
+        ("- a\n  ```\n  b\n  ```\n- c", "- a\nb\n- c"),
+        ("a Vec<T> of <b>", "a Vec<T> of <b>"),
+    ] {
+        assert_eq!(parse_markdown_message(markdown).0, expected);
+    }
+}
+
+#[test]
+fn parsed_entities_are_not_longer_than_the_text() {
+    let (text, entities) = parse_markdown_message("```\ncode\n```");
+    assert_eq!(text, "code");
+    assert_eq!(
+        entities,
+        [tl::types::MessageEntityPre {
+            offset: 0,
+            length: 4,
+            language: String::new(),
+        }
+        .into()]
+    );
+    // Without the line break it would not be a code block.
+    let markdown = generate_markdown_message(&text, &entities);
+    assert_eq!(markdown, "```\ncode\n```\n");
+    assert_eq!(parse_markdown_message(&markdown), (text, entities));
+
+    let (text, entities) = parse_markdown_message("[a ](https://example.com)");
+    assert_eq!(text, "a");
+    assert_eq!(
+        entities,
+        [tl::types::MessageEntityTextUrl {
+            offset: 0,
+            length: 1,
+            url: "https://example.com".to_owned(),
+        }
+        .into()]
+    );
+}
