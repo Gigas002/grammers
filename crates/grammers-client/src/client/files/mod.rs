@@ -20,7 +20,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 #[cfg(feature = "fs")]
 use std::{io::SeekFrom, path::Path};
 
-use futures_util::stream::{self, FuturesUnordered, StreamExt as _};
+#[cfg(feature = "fs")]
+use futures_util::stream;
+use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use grammers_mtsender::InvocationError;
 use grammers_tl_types as tl;
 use tokio::io::{self, AsyncRead, AsyncReadExt};
