@@ -381,6 +381,18 @@ impl ProxyPool {
         }
     }
 
+    /// Replaces all the proxies, of which the first one is used from now on.
+    ///
+    /// The pool can be the one of a running [`SenderPool`](crate::SenderPool), as all its clones are
+    /// the same. Its connections don't change until
+    /// [`SenderPoolHandle::reconnect`](crate::SenderPoolHandle::reconnect) is called. If there are
+    /// none, it doesn't use a proxy unless `ConnectionParams::proxy_url` has one.
+    pub fn replace(&self, proxies: Vec<ProxyConfig>) {
+        let mut state = self.state.lock().unwrap();
+        state.proxies = proxies;
+        state.active = 0;
+    }
+
     /// Attaches a failover callback invoked whenever [`Self::advance_on_error`] switches proxies.
     pub fn with_failover_hook<F>(self, hook: F) -> Self
     where

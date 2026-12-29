@@ -12,6 +12,7 @@ use std::num::NonZeroU32;
 use std::ops::{ControlFlow, Deref};
 use std::pin::pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use std::{fmt, panic};
 
@@ -31,7 +32,7 @@ use tokio::{
 use tracing::{debug, info, warn};
 
 use crate::configuration::{ConnectionParams, RetryContext, address_candidates};
-use crate::errors::InvocationError;
+use crate::errors::{InvocationError, ReadError};
 use crate::sender::{connect_cdn, generate_random_id};
 use crate::{Sender, ServerAddr, connect, connect_with_auth};
 
@@ -92,6 +93,7 @@ enum Request {
     Disconnect {
         dc_id: i32,
     },
+    Reconnect,
     SetCdnKeys {
         dc_id: i32,
         keys: Vec<RsaKey>,
@@ -107,6 +109,8 @@ struct Rpc {
 struct ConnectionInfo {
     kind: ConnectionKind,
     rpc_tx: mpsc::UnboundedSender<Rpc>,
+    /// Whether another connection replaces it, which matters when `rpc_tx` is dropped.
+    is_replaced: Arc<AtomicBool>,
     abort_handle: AbortHandle,
 }
 
@@ -283,6 +287,16 @@ impl SenderPoolHandle {
     /// when the old connection is known to not be needed anymore.
     pub fn disconnect_from_dc(&self, dc_id: i32) -> bool {
         self.0.send(Request::Disconnect { dc_id }).is_ok()
+    }
+
+    /// Communicate with the running [`SenderPoolRunner`] instance to close all the connections.
+    ///
+    /// The next request to each datacenter connects to it again, and the requests without an answer
+    /// fail with an I/O error, so the retry policy can send them again. Updates aren't lost.
+    ///
+    /// This is useful after changing the proxies, or if the device is in another network.
+    pub fn reconnect(&self) -> bool {
+        self.0.send(Request::Reconnect).is_ok()
     }
 
     /// Communicate with the running [`SenderPoolRunner`] instance to replace the keys
@@ -535,6 +549,12 @@ impl SenderPoolRunner {
                 });
                 ControlFlow::Continue(())
             }
+            Request::Reconnect => {
+                for connection in self.connections.drain(..) {
+                    connection.is_replaced.store(true, Ordering::Release);
+                }
+                ControlFlow::Continue(())
+            }
             Request::SetCdnKeys { dc_id, keys } => {
                 self.connector.cdn_dcs.set_rsa_keys(dc_id, keys);
                 ControlFlow::Continue(())
@@ -553,16 +573,19 @@ impl SenderPoolRunner {
         } else {
             self.updates_tx.clone()
         };
+        let is_replaced = Arc::new(AtomicBool::new(false));
         let abort_handle = self.connection_pool.spawn(run_connection(
             Arc::clone(&self.connector),
             kind,
             vec![rpc],
             rpc_rx,
             updates_tx,
+            Arc::clone(&is_replaced),
         ));
         self.connections.push(ConnectionInfo {
             kind,
             rpc_tx,
+            is_replaced,
             abort_handle,
         });
     }
@@ -893,6 +916,7 @@ async fn run_connection(
     mut queued: Vec<Rpc>,
     mut rpc_rx: mpsc::UnboundedReceiver<Rpc>,
     updates: mpsc::Sender<UpdatesLike>,
+    is_replaced: Arc<AtomicBool>,
 ) {
     let mut connecting = pin!(connector.connect(kind));
     let result = loop {
@@ -900,6 +924,7 @@ async fn run_connection(
             result = &mut connecting => break result,
             rpc = rpc_rx.recv() => match rpc {
                 Some(rpc) => queued.push(rpc),
+                None if is_replaced.load(Ordering::Acquire) => break Err(replaced_error().into()),
                 None => return,
             },
         }
@@ -911,7 +936,15 @@ async fn run_connection(
                 sender.enqueue_body(rpc.body, rpc.tx);
             }
             let idle_timeout = kind.files.map(|_| FILES_IDLE_TIMEOUT);
-            run_sender(sender, rpc_rx, updates, home_sender, idle_timeout).await;
+            run_sender(
+                sender,
+                rpc_rx,
+                updates,
+                home_sender,
+                idle_timeout,
+                is_replaced,
+            )
+            .await;
         }
         Err(error) => fail_requests(queued, rpc_rx, error).await,
     }
@@ -932,16 +965,25 @@ async fn fail_requests(
     }
 }
 
+/// Why the requests of a connection fail when the pool replaces it.
+fn replaced_error() -> ReadError {
+    ReadError::Io(std::io::Error::new(
+        std::io::ErrorKind::ConnectionAborted,
+        "asked to connect again",
+    ))
+}
+
 async fn run_sender(
     mut sender: EncryptedSender,
     mut rpc_rx: mpsc::UnboundedReceiver<Rpc>,
     updates: mpsc::Sender<UpdatesLike>,
     home_sender: bool,
     idle_timeout: Option<Duration>,
+    is_replaced: Arc<AtomicBool>,
 ) {
     let mut dropped = DroppedUpdates::default();
     let mut updates_closed = false;
-    let mut closed_permit = if home_sender {
+    let closed_permit = if home_sender {
         updates.clone().try_reserve_owned().ok()
     } else {
         None
@@ -949,11 +991,11 @@ async fn run_sender(
 
     let mut last_used = Instant::now();
     let mut closing = false;
-    loop {
+    let error = loop {
         if !sender.is_idle() {
             last_used = Instant::now();
         } else if closing {
-            break;
+            return;
         }
         let idle_until = idle_timeout
             .filter(|_| !closing)
@@ -985,21 +1027,16 @@ async fn run_sender(
                         }
                     }
                 },
-                Err(err) => {
-                    if let Some(permit) = closed_permit.take() {
-                        permit.send(UpdatesLike::ConnectionClosed);
-                    } else if home_sender {
-                        // Can only fail if the notice of another connection is there already.
-                        let _ = updates.try_send(UpdatesLike::ConnectionClosed);
-                    }
-                    // The sender only failed the requests it was given.
-                    fail_requests(Vec::new(), rpc_rx, err.into()).await;
-                    break;
-                },
+                Err(error) => break error,
             },
             rpc = rpc_rx.recv(), if !closing => match rpc {
                 Some(rpc) => sender.enqueue_body(rpc.body, rpc.tx),
-                None => break,
+                None if is_replaced.load(Ordering::Acquire) => {
+                    let error = replaced_error();
+                    sender.fail_requests(&error);
+                    break error;
+                }
+                None => return,
             },
             () = sleep_until_some(idle_until) => {
                 // The pool makes another connection for the next request, but it may have sent one
@@ -1011,7 +1048,16 @@ async fn run_sender(
                 closing = true;
             }
         }
+    };
+
+    if let Some(permit) = closed_permit {
+        permit.send(UpdatesLike::ConnectionClosed);
+    } else if home_sender {
+        // Can only fail if the notice of another connection is there already.
+        let _ = updates.try_send(UpdatesLike::ConnectionClosed);
     }
+    // The sender only failed the requests it was given.
+    fail_requests(Vec::new(), rpc_rx, error.into()).await;
 }
 
 /// Never finishes if there's nothing to wait for.
@@ -1052,6 +1098,7 @@ impl fmt::Debug for Request {
             Self::Disconnect { dc_id } => {
                 f.debug_struct("Disconnect").field("dc_id", dc_id).finish()
             }
+            Self::Reconnect => write!(f, "Reconnect"),
             Self::SetCdnKeys { dc_id, keys } => f
                 .debug_struct("SetCdnKeys")
                 .field("dc_id", dc_id)

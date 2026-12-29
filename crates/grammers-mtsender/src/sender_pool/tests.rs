@@ -98,6 +98,11 @@ async fn read_is_plain(stream: &mut TcpStream) -> bool {
     }
 }
 
+/// For connections which the pool doesn't replace.
+fn kept() -> Arc<AtomicBool> {
+    Arc::new(AtomicBool::new(false))
+}
+
 /// A sender that the server already disconnected.
 async fn closed_sender() -> Sender<Box<dyn Transport + Send>, mtp::Encrypted> {
     let (listener, address) = listen().await;
@@ -252,7 +257,7 @@ async fn requests_of_a_failed_connection_get_its_error() {
         })
         .collect::<Vec<_>>();
     let (updates_tx, _updates_rx) = mpsc::channel(1);
-    run_sender(sender, rpc_rx, updates_tx, false, None).await;
+    run_sender(sender, rpc_rx, updates_tx, false, None, kept()).await;
 
     for result in results {
         let result = result.await.expect("the request was dropped");
@@ -274,7 +279,15 @@ async fn closed_home_connection_is_notified_with_a_full_channel() {
     updates_tx.try_send(UpdatesLike::MalformedUpdates).unwrap();
 
     let (_rpc_tx, rpc_rx) = mpsc::unbounded_channel();
-    run_sender(closed_sender().await, rpc_rx, updates_tx, true, None).await;
+    run_sender(
+        closed_sender().await,
+        rpc_rx,
+        updates_tx,
+        true,
+        None,
+        kept(),
+    )
+    .await;
 
     let mut received = || pool.updates.try_recv();
     assert!(matches!(received(), Ok(UpdatesLike::MalformedUpdates)));
@@ -503,7 +516,15 @@ async fn connections_for_files_are_closed_if_they_are_not_used() {
     let (sender, _stream) = open_sender().await;
     let (rpc_tx, rpc_rx) = mpsc::unbounded_channel();
     let updates_tx = mpsc::channel(1).0;
-    run_sender(sender, rpc_rx, updates_tx, false, Some(Duration::ZERO)).await;
+    run_sender(
+        sender,
+        rpc_rx,
+        updates_tx,
+        false,
+        Some(Duration::ZERO),
+        kept(),
+    )
+    .await;
     assert!(rpc_tx.is_closed());
 
     // Requests are still answered, even if they arrive at the last moment.
@@ -517,11 +538,94 @@ async fn connections_for_files_are_closed_if_they_are_not_used() {
         assert!(!read_is_plain(&mut stream).await);
         stream.write_all(&FLOOD).await.unwrap();
     };
-    let run = run_sender(sender, rpc_rx, updates_tx, false, Some(Duration::ZERO));
+    let run = run_sender(
+        sender,
+        rpc_rx,
+        updates_tx,
+        false,
+        Some(Duration::ZERO),
+        kept(),
+    );
     tokio::join!(run, server);
     let result = rx.await.expect("the request was dropped");
     assert!(
         matches!(result, Err(InvocationError::Transport(_))),
         "{result:?}"
     );
+}
+
+// The client only asks for the updates it missed if it knows that the connection closed.
+#[tokio::test]
+async fn replaced_connections_say_that_they_closed() {
+    for is_replaced in [true, false] {
+        let (sender, _stream) = open_sender().await;
+        let (rpc_tx, rpc_rx) = mpsc::unbounded_channel();
+        let (tx, rx) = oneshot::channel();
+        let body = tl::functions::Ping { ping_id: 1 }.to_bytes();
+        rpc_tx.send(Rpc { body, tx }).unwrap();
+        drop(rpc_tx);
+
+        let (updates_tx, mut updates_rx) = mpsc::channel(1);
+        let is_replaced_flag = Arc::new(AtomicBool::new(is_replaced));
+        run_sender(sender, rpc_rx, updates_tx, true, None, is_replaced_flag).await;
+        let (result, update) = (rx.await, updates_rx.try_recv());
+        if is_replaced {
+            assert!(
+                matches!(&result, Ok(Err(InvocationError::Io(error)))
+                    if error.kind() == std::io::ErrorKind::ConnectionAborted),
+                "{result:?}"
+            );
+            assert!(matches!(update, Ok(UpdatesLike::ConnectionClosed)));
+        } else {
+            assert!(result.is_err(), "{result:?}");
+            assert!(update.is_err());
+        }
+    }
+}
+
+#[cfg(feature = "proxy")]
+#[tokio::test]
+async fn proxies_can_be_changed_while_connected() {
+    use crate::{ProxyConfig, ProxyPool};
+
+    let http_proxy = |address: SocketAddr| ProxyConfig::Http {
+        host: address.ip().to_string(),
+        port: address.port(),
+        username: None,
+        password: None,
+        http_only: true,
+    };
+    let (direct, direct_address) = listen().await;
+    let (first, first_address) = listen().await;
+    let (second, second_address) = listen().await;
+    let proxies = ProxyPool::new(vec![http_proxy(first_address)]);
+    let params = ConnectionParams {
+        proxy_pool: Some(proxies.clone()),
+        ..Default::default()
+    };
+    let pool = start_pool_with(session(&[(2, direct_address)]), params);
+    let request = tl::functions::help::GetNearestDc {};
+
+    let changes = [
+        (first, Some(vec![http_proxy(second_address)])),
+        (second, Some(Vec::new())),
+        (direct, None),
+    ];
+    for (listener, next) in changes {
+        let server = async {
+            let _stream = listener.accept().await.unwrap();
+            if let Some(next) = next {
+                proxies.replace(next);
+            }
+            // The server never answers, so this is what stops the request.
+            assert!(pool.reconnect());
+            std::future::pending().await
+        };
+        tokio::select! {
+            result = pool.invoke_in_dc(2, &request) => {
+                assert!(matches!(result, Err(InvocationError::Io(_))), "{result:?}");
+            }
+            () = server => {}
+        }
+    }
 }

@@ -217,7 +217,7 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
         match res {
             Ok(ok) => Ok(ok),
             Err(err) => {
-                self.on_error(&err);
+                self.fail_requests(&err);
                 Err(err)
             }
         }
@@ -316,8 +316,8 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
         Ok(())
     }
 
-    /// Handle errors that occurred while performing I/O.
-    fn on_error(&mut self, error: &ReadError) {
+    /// Answers all the requests with an error, as it's not possible to know what happened to them.
+    pub(crate) fn fail_requests(&mut self, error: &ReadError) {
         warn!(
             "marking all {} request(s) as failed: {}",
             self.requests.len(),

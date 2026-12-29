@@ -44,10 +44,10 @@ with Telegram's servers.
 | Communities, newsfeed and newer parts of the API | 6 | | 67 | | 73 |
 | Gifts, Stars, Premium, advertisements and statistics | | | 130 | | 130 |
 | TON wallet and Passport | | | 52 | | 52 |
-| Network and proxies | 1 | 6 | 2 | | 9 |
+| Network and proxies | 7 | | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **243** | **17** | **847** | **40** | **1147** |
+| **All** | **249** | **11** | **847** | **40** | **1147** |
 
 ## What has no function
 
@@ -286,7 +286,7 @@ TDLib also does this without being asked, or behind an option:
 | `deleteFile`, `addFileToDownloads`, `toggleDownloadIsPaused`, `toggleAllDownloadsArePaused`, `removeFileFromDownloads`, `removeAllFilesFromDownloads`, `searchFileDownloads` | Missing → 9 | A list of downloads that continues after a restart |
 | `getStorageStatistics`, `getStorageStatisticsFast`, `optimizeStorage` | Missing → 9 | Needs files kept by the library |
 | `getDatabaseStatistics` | Missing → 4 | |
-| `setNetworkType` | Covered | `SenderPoolHandle::disconnect_from_dc` opens the connection again when it's needed |
+| `setNetworkType` | Covered | `SenderPoolHandle::reconnect` |
 | `getNetworkStatistics`, `addNetworkStatistics`, `resetNetworkStatistics`, `getAutoDownloadSettingsPresets`, `setAutoDownloadSettings`, `getAutosaveSettings`, `setAutosaveSettings`, `clearAutosaveSettingsExceptions` | Missing → 9 | |
 | `getMapThumbnailFile` | Missing → 9 | |
 
@@ -392,7 +392,7 @@ TDLib also does this without being asked, or behind an option:
 
 | Functions of TDLib | Status | Here, or what is missing |
 | ------------------ | ------ | ------------------------ |
-| `addProxy`, `editProxy`, `enableProxy`, `disableProxy`, `removeProxy`, `getProxies` | Partly → 2 | `ConnectionParams::proxy_url`, `ProxyPool::new`; can't be changed while connected |
+| `addProxy`, `editProxy`, `enableProxy`, `disableProxy`, `removeProxy`, `getProxies` | Covered | `ConnectionParams::proxy_url`, `ProxyPool::{new, replace}`, `SenderPoolHandle::reconnect` |
 | `pingProxy` | Covered | `ping_proxy` |
 | `processWebProxyCarrierMessage`, `reportWebProxyCarrierError` | Missing → 16 | Proxies that are a web page |
 
