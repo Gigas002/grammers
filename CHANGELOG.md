@@ -33,6 +33,14 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - Downloads from Telegram's CDN with its own RSA keys and authorization keys (`cdn` feature): `SenderPoolHandle::{invoke_in_cdn, set_cdn_keys}` in `grammers-mtsender`, `authentication::step2_cdn` in `grammers-mtproto`, and RSA keys in PEM format with their fingerprint in `grammers-crypto`.
 - `grammers-crypto::aead`: `SecretKey::stretch` derives a key from a passphrase with Argon2id, and `EnvelopeFormat::GRAMMERS_V2` marks what is encrypted with one.
 - `docs/PARITY.md`, with what TDLib has that is missing here, and `docs/PLAN.md`.
+- `ReplyTo`, to reply to quotes, messages of other chats, stories, tasks and poll options, and `message::find_quote`, which finds a quote in a text that was edited.
+- `SendOptions` for messages, albums (`Client::send_album_with_options`), inline results and forwarded messages: topics, sending as a channel, effects, protected content, scheduling and others.
+- `Client::forward_messages_with_options`, `Client::delete_messages_for_me`, and `Client::pin_message_with_options`.
+- Sounds of notifications (`account-settings` feature): `NotificationSound`, and `Client::{saved_sounds, upload_sound, save_sound, remove_saved_sound}`.
+- `Client::download_media_with_cdn` (`cdn` and `fs` features).
+- `SenderPoolHandle::invoke_for_files`, which uses connections that are only for files, and `ClientConfiguration::{download_connections, upload_connections}`.
+- MTProto proxies that imitate TLS, whose secrets start with `ee` (`proxy` feature). `ping_proxy` also checks their secret.
+- `ProxyPool::replace` and `SenderPoolHandle::reconnect`, to change the proxies or the network while connected.
 - `ConnectionParams::connect_timeout` (30 seconds by default), which also covers the handshake.
 - `grammers-crypto`: `two_factor_auth::generate_a`, for the secret exponent of `calculate_2fa`.
 - `DialogFolder::{title_entities, title_noanimate, has_my_invites}` and `GlobalPrivacyConfig::disallowed_gifts`, so that editing one of them does not reset these.
@@ -54,6 +62,9 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - **Breaking**: participants can also be channels: `Participant::user` is now a method that returns an `Option`, and `Participant::peer` has the user or the channel.
 - **Breaking**: encrypted sessions derive their key with Argon2id instead of a single SHA-256. All sessions are converted when they're opened, and previous versions can't open them afterwards. Opening an encrypted one takes about 90 ms instead of 3 ms, and about 2 seconds if `argon2` is built without optimizations.
 - **Breaking**: new error variant `AeadError::InvalidParams`.
+- **Breaking**: `ClientConfiguration` has new public fields, and `NotifySettings` too, which is no longer `Copy`.
+- **Breaking**: `EmailVerifyPurpose::LoginSetup` has the `LoginToken`, and `VerifiedLogin` the one to continue with.
+- Files are transferred through 2 connections to download and 4 to upload, so other requests no longer wait for them.
 - Transport errors are always `InvocationError::Transport`, and the value of an RPC error is only taken from a whole number in its name (`FLOOD_WAIT_31`, but not `2FA_CONFIRM_WAIT_300`'s 2).
 - Uploading an empty file, or a stream shorter than its size, is an error, as is downloading a file that ends up incomplete.
 - The ID of photos and documents that have expired is 0, and documents have no name.
@@ -89,6 +100,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - Forwarded messages and albums are returned in their place, and albums keep spoilers, video covers and timestamps.
 - Changing a folder or the privacy settings no longer removes what wasn't changed.
 - `User::bot_supports_chats` returned the opposite.
+- Accounts that get their login codes by email can sign in.
+- The Markdown generated for a message escapes what looks like formatting, so parsing it gives the same message, and escaped spoilers (`\||`) aren't parsed as such.
 - Markdown messages keep their line breaks, list markers and text that looks like HTML.
 - Rich messages are sent when editing, results of inline queries end, bans of many years don't end in the past, and the SVG outlines of stickers are valid.
 - Many panics are now errors, or skip what isn't known: dialogs without information, expired media, sign-ins that need a payment, messages that no longer exist, and unexpected responses.
