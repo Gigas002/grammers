@@ -28,7 +28,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - `grammers-client` (opt-in `reactions`, `stickers`, `inline-bots` Cargo features + album `silent`/unread mentions): reaction discovery, single-emoji `toggle_reaction`, who-reacted pagination, sticker sets/recent stickers/saved GIFs/`send_sticker`, all-12 `InlineResultKind` classification, `InlineResult::send_with_options`, `InputMedia::silent`, `get_unread_mentions`, and `read_mentions`.
 - `grammers-client` (opt-in `account-settings` Cargo feature): privacy rules & global privacy config, notification settings, multi-step `report_messages`, active sessions & connected websites management, and 2FA cloud password queries/updates.
 - `grammers-client` (opt-in `folders`, `topics`, `contacts`, `scheduling` Cargo features + `Client::leave_chat`): chat folders & shareable chatlists, Saved Messages sub-dialogs, forum topics CRUD & pagination, contacts management, scheduled message management, and safe group/channel `leave_chat`.
-- `grammers-client` (opt-in `polls`, `bots-extended`, `peer-admin` Cargo features): polls/quizzes/votes & Layer 237 to-do lists, `/start` deep links/bot commands/callback answers, and group/channel creation, administration, invite links, join requests, and admin log.
+- `grammers-client` (opt-in `polls`, `bots-extended`, `peer-admin` Cargo features): polls/quizzes/votes & Layer 238 to-do lists, `/start` deep links/bot commands/callback answers, and group/channel creation, administration, invite links, join requests, and admin log.
+- `grammers-client` (opt-in `translate`, `transcribe`, `passkeys`, `calls`, `stories` Cargo features): message/text translation with tone & peer toggle, voice/video-note audio transcription & rating, WebAuthn passkey login/registration/management, 1:1 & group/conference call signaling (`phone.*`, including `tde2e` join/chain-block hooks), and Telegram Stories reading, reacting, publishing, editing, stealth mode, viewer lists, and albums.
 
 ### Changed
 
@@ -38,6 +39,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - Replaced `libsql` in `grammers-session` with `rusqlite` (default) and optional `turso`.
 - Replaced `hickory-resolver` in `grammers-mtsender` with `tokio::net::lookup_host`.
 - Made `os_info`, `locate-locale`, and `mime_guess` optional Cargo features.
+- `grammers-tl-types`: upgraded Telegram MTProto API schema (`api.tl`) to Layer 238 (`updateChannelTooLong#97926e24`, `walletStakingInfo#d90a0d4a`).
 - Enforced workspace-wide `unsafe_code = "forbid"`.
 
 ### Fixed
