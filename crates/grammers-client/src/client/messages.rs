@@ -913,7 +913,7 @@ impl Client {
             schedule_date: new_message.schedule_date,
             schedule_repeat_period: None,
             quick_reply_shortcut_id: None,
-            rich_message: None,
+            rich_message: new_message.rich_message,
         })
         .await?;
 

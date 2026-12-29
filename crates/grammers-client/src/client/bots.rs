@@ -185,7 +185,7 @@ impl Client {
                     no_webpage: !message.link_preview,
                     reply_markup: message.reply_markup,
                     invert_media: message.invert_media,
-                    rich_message: None,
+                    rich_message: message.rich_message,
                 },
             )
             .await
@@ -198,7 +198,7 @@ impl Client {
                 no_webpage: !message.link_preview,
                 reply_markup: message.reply_markup,
                 invert_media: message.invert_media,
-                rich_message: None,
+                rich_message: message.rich_message,
             })
             .await
         }

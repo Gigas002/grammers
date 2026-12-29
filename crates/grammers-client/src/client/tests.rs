@@ -19,9 +19,9 @@ use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
 
 use crate::client::{PasswordToken, SignInError};
 use crate::media::{InputMedia, InputVideo, Uploaded};
-use crate::message::Message;
+use crate::message::{InputMessage, InputRichMessage, Message};
 use crate::peer::User;
-use crate::test_server::{self, OTHER_DC, SELF_ID, message, messages_slice};
+use crate::test_server::{self, HOME_DC, OTHER_DC, SELF_ID, message, messages_slice};
 use crate::update::Update;
 
 const CHAT: i64 = 10;
@@ -743,4 +743,32 @@ async fn only_bots_that_allow_it_can_be_added_to_chats() {
         let user = User::from_raw(&client, raw.into());
         assert_eq!(user.bot_supports_chats(), expected);
     }
+}
+
+#[tokio::test]
+async fn messages_can_be_edited_to_be_rich() {
+    let client = test_server::client(|_, request| {
+        if let Ok(request) = tl::functions::messages::EditMessage::from_boxed_bytes(request) {
+            assert!(request.rich_message.is_some());
+            Ok(tl::enums::Updates::TooLong.to_bytes())
+        } else {
+            let request =
+                tl::functions::messages::EditInlineBotMessage::from_boxed_bytes(request).unwrap();
+            assert!(request.rich_message.is_some());
+            Ok(true.to_bytes())
+        }
+    })
+    .await;
+
+    let message = || InputMessage::new().rich_message(InputRichMessage::markdown("# Title"));
+    client.edit_message(chat(), 1, message()).await.unwrap();
+    let id = tl::types::InputBotInlineMessageId {
+        dc_id: HOME_DC,
+        id: 1,
+        access_hash: 1,
+    };
+    client
+        .edit_inline_message(id.into(), message())
+        .await
+        .unwrap();
 }
