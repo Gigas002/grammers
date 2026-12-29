@@ -30,6 +30,8 @@ mod inline_bots;
 mod iter_buffer;
 mod messages;
 mod net;
+#[cfg(feature = "passkeys")]
+mod passkeys;
 #[cfg(feature = "peer-admin")]
 mod peer_admin;
 #[cfg(feature = "polls")]
@@ -78,6 +80,10 @@ pub use folders::{ChatlistInviteInfo, DialogFolder, ExportedChatlistInfo, SavedD
 pub use inline_bots::{InlineResultKind, InlineSendOptions, classify_inline_result};
 pub use iter_buffer::IterBuffer;
 pub use messages::{GlobalSearchIter, MessageIter, SearchIter};
+#[cfg(feature = "passkeys")]
+pub use passkeys::{
+    PasskeyInfo, PasskeyLoginCredential, PasskeyLoginMigration, PasskeyRegistrationCredential,
+};
 #[cfg(feature = "peer-admin")]
 pub use peer_admin::{AdminLogEventInfo, ChatInviteImporterInfo, ExportedInviteInfo};
 #[cfg(feature = "polls")]
