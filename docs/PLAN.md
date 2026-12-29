@@ -198,7 +198,7 @@ stay there.
   `account-settings`; test: requests.
 - [x] 2a.11 Sponsored messages (→ 14.7), in feature `sponsored`; test: requests, and each answer to
   a report.
-- [ ] 2a.12 Downloaded files that are kept, with their size and limits (→ 9.3), in feature
+- [x] 2a.12 Downloaded files that are kept, with their size and limits (→ 9.3), in feature
   `file-cache`; test: limits of size, age and number, and files that aren't its own stay.
 
 Searching the known chats by name (4.10) is the only one left, as it needs the store.

@@ -13,6 +13,8 @@
 
 mod attributes;
 mod downloadable;
+#[cfg(feature = "file-cache")]
+mod file_kind;
 mod input_media;
 #[allow(clippy::module_inception)]
 mod media;
@@ -20,6 +22,8 @@ mod photo_sizes;
 
 pub use attributes::Attribute;
 pub use downloadable::Downloadable;
+#[cfg(feature = "file-cache")]
+pub use file_kind::FileKind;
 use grammers_tl_types as tl;
 pub use input_media::{InputAudio, InputMedia, InputVideo, TimeToLive};
 pub use media::{

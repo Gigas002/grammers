@@ -93,6 +93,7 @@
 //!
 //! The following features are turned on by default:
 //! - `fs`: Enables the methods that read or write files, with the `tokio/fs` feature.
+//! - `file-cache`: Enables a directory where downloaded files are kept, with limits of size, age and number (implies `fs`).
 //! - `mime-guess`: Enables guessing the MIME type of uploaded files from their name.
 //!
 //! ## Optional feature flags

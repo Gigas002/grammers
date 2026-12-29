@@ -494,6 +494,16 @@ impl Downloadable for Document {
             D::Document(document) => Some(document.dc_id),
         }
     }
+
+    #[cfg(feature = "file-cache")]
+    fn file_kind(&self) -> super::FileKind {
+        super::FileKind::of_document(self)
+    }
+
+    #[cfg(feature = "file-cache")]
+    fn file_extension(&self) -> Option<String> {
+        super::file_kind::document_extension(self)
+    }
 }
 
 impl Sticker {
@@ -918,6 +928,25 @@ impl Downloadable for Media {
             Media::Venue(_) => None,
             Media::GeoLive(_) => None,
             Media::WebPage(_) => None,
+        }
+    }
+
+    #[cfg(feature = "file-cache")]
+    fn file_kind(&self) -> super::FileKind {
+        match self {
+            Media::Document(document) => document.file_kind(),
+            Media::Sticker(sticker) => sticker.document.file_kind(),
+            _ => super::FileKind::Photo,
+        }
+    }
+
+    #[cfg(feature = "file-cache")]
+    fn file_extension(&self) -> Option<String> {
+        match self {
+            Media::Photo(photo) => photo.file_extension(),
+            Media::Document(document) => document.file_extension(),
+            Media::Sticker(sticker) => sticker.document.file_extension(),
+            _ => None,
         }
     }
 }

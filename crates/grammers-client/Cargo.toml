@@ -41,6 +41,7 @@ transfers = []
 desktop-updates = []
 parse_invite_link = ["dep:url"]
 fs = ["tokio/fs"]
+file-cache = ["fs"]
 mime-guess = ["dep:mime_guess"]
 default = ["fs", "mime-guess"]
 

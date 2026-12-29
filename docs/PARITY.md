@@ -34,7 +34,7 @@ with Telegram's servers.
 | Topics | 10 | | 25 | | 35 |
 | Groups and channels | 31 | | 59 | | 90 |
 | Notifications | 7 | | 8 | | 15 |
-| Files | 6 | | 21 | 5 | 32 |
+| Files | 10 | | 17 | 5 | 32 |
 | Stickers, emoji and backgrounds | 6 | | 64 | | 70 |
 | Bots | 4 | 1 | 88 | | 93 |
 | Business | | | 53 | | 53 |
@@ -47,7 +47,7 @@ with Telegram's servers.
 | Network and proxies | 7 | | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **289** | **9** | **809** | **40** | **1147** |
+| **All** | **293** | **9** | **805** | **40** | **1147** |
 
 ## What has no function
 
@@ -292,8 +292,9 @@ TDLib also does this without being asked, or behind an option:
 | `getFile` | Not applicable | Files have no numbers here, a `Downloadable` says where one is |
 | `getRemoteFile` | Missing → 9 | Identifiers of files as text, as those of bots |
 | `writeGeneratedFilePart`, `setFileGenerationProgress`, `finishFileGeneration`, `readFilePart` | Not applicable | For processes that can't share memory with TDLib; `Client::upload_stream` reads from anything |
-| `deleteFile`, `addFileToDownloads`, `toggleDownloadIsPaused`, `toggleAllDownloadsArePaused`, `removeFileFromDownloads`, `removeAllFilesFromDownloads`, `searchFileDownloads` | Missing → 9 | A list of downloads that continues after a restart |
-| `getStorageStatistics`, `getStorageStatisticsFast`, `optimizeStorage` | Missing → 9 | Needs files kept by the library |
+| `deleteFile` | Covered | `FileCache::remove` (feature `file-cache`) |
+| `addFileToDownloads`, `toggleDownloadIsPaused`, `toggleAllDownloadsArePaused`, `removeFileFromDownloads`, `removeAllFilesFromDownloads`, `searchFileDownloads` | Missing → 9 | A list of downloads that continues after a restart |
+| `getStorageStatistics`, `getStorageStatisticsFast`, `optimizeStorage` | Covered | `FileCache::statistics` by kind and chat, `FileCache::clean` with `CacheLimits` (feature `file-cache`) |
 | `getDatabaseStatistics` | Missing → 4 | |
 | `setNetworkType` | Covered | `SenderPoolHandle::reconnect` |
 | `getNetworkStatistics`, `addNetworkStatistics`, `resetNetworkStatistics`, `getAutoDownloadSettingsPresets`, `setAutoDownloadSettings`, `getAutosaveSettings`, `setAutosaveSettings`, `clearAutosaveSettingsExceptions` | Missing → 9 | |

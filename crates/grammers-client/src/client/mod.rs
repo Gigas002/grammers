@@ -27,6 +27,8 @@ mod contacts;
 mod dialogs;
 #[cfg(feature = "drafts")]
 mod drafts;
+#[cfg(feature = "file-cache")]
+mod file_cache;
 mod files;
 #[cfg(feature = "folders")]
 mod folders;
@@ -102,6 +104,8 @@ pub use contacts::{
 pub use dialogs::DialogIter;
 #[cfg(feature = "drafts")]
 pub use drafts::ChatDraft;
+#[cfg(feature = "file-cache")]
+pub use file_cache::{CacheLimits, CacheStatistics, CacheUsage, CachedFile, FileCache};
 pub use files::DownloadIter;
 #[cfg(feature = "transfers")]
 pub use files::{FileReferenceRefresher, TransferCancel, TransferProgress, UploadOptions};
