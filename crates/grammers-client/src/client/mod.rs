@@ -9,6 +9,8 @@
 //! Contains client-specific configuration and types.
 
 mod auth;
+#[cfg(feature = "auth-extended")]
+mod auth_extended;
 mod bots;
 mod chats;
 #[allow(clippy::module_inception)]
@@ -21,6 +23,11 @@ mod net;
 mod updates;
 
 pub use auth::{LoginToken, PasswordToken, SignInError};
+#[cfg(feature = "auth-extended")]
+pub use auth_extended::{
+    EmailVerifyPurpose, EmailVerifyResult, NearestDcInfo, QrLoginState, QrLoginToken,
+    SentEmailCodeInfo,
+};
 pub use bots::{InlineResult, InlineResultIter};
 pub use chats::{ParticipantIter, ParticipantPermissions, ProfilePhotoIter};
 pub(crate) use client::ClientInner;
