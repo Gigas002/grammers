@@ -27,7 +27,7 @@ with Telegram's servers.
 | Account and profile | 11 | | 42 | | 53 |
 | Contacts and users | 11 | | 21 | | 32 |
 | Lists of chats, folders and search | 11 | | 34 | | 45 |
-| Sending and editing messages | 16 | 4 | 12 | | 32 |
+| Sending and editing messages | 17 | 3 | 12 | | 32 |
 | Reading messages | 22 | 2 | 42 | | 66 |
 | Text | 2 | 1 | 2 | 10 | 15 |
 | Reactions, polls and checklists | 10 | | 15 | | 25 |
@@ -47,7 +47,7 @@ with Telegram's servers.
 | Network and proxies | 1 | 6 | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **234** | **22** | **851** | **40** | **1147** |
+| **All** | **235** | **21** | **851** | **40** | **1147** |
 
 ## What has no function
 
@@ -155,7 +155,7 @@ TDLib also does this without being asked, or behind an option:
 | Functions of TDLib | Status | Here, or what is missing |
 | ------------------ | ------ | ------------------------ |
 | `sendMessage` | Partly → 7 | `Client::send_message` with `SendOptions` and `ReplyTo`; without suggesting posts to a channel, and quotes of rich messages |
-| `sendMessageAlbum` | Partly → 2 | `Client::send_album`; without most of the options that messages have |
+| `sendMessageAlbum` | Covered | `Client::send_album`, `Client::send_album_with_options` |
 | `forwardMessages` | Partly → 2 | `Client::forward_messages`; without options, so copies without the sender or in a topic are impossible |
 | `deleteMessages` | Partly → 2 | `Client::delete_messages`; always for everyone |
 | `sendBotStartMessage` | Covered | `Client::start_bot` |

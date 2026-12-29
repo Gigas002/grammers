@@ -869,14 +869,13 @@ fn all_options() -> SendOptions {
 #[tokio::test]
 async fn messages_are_sent_with_every_option() {
     let client = test_server::client(|_, request| {
-        // Both requests have the same options.
+        // All requests have the same options.
         macro_rules! check {
             ($request:ident) => {
                 assert!($request.background && $request.clear_draft && $request.silent);
                 assert!($request.noforwards && $request.update_stickersets_order);
                 assert!($request.allow_paid_floodskip);
                 assert_eq!($request.schedule_date, Some(1000));
-                assert_eq!($request.schedule_repeat_period, Some(86400));
                 assert_eq!($request.send_as, Some(chat().into()));
                 assert_eq!($request.effect, Some(8));
                 assert_eq!($request.allow_paid_stars, Some(9));
@@ -885,9 +884,16 @@ async fn messages_are_sent_with_every_option() {
         }
         if let Ok(request) = tl::functions::messages::SendMessage::from_boxed_bytes(request) {
             check!(request);
-        } else {
-            let request = tl::functions::messages::SendMedia::from_boxed_bytes(request).unwrap();
+            assert_eq!(request.schedule_repeat_period, Some(86400));
+        } else if let Ok(request) = tl::functions::messages::SendMedia::from_boxed_bytes(request) {
             check!(request);
+            assert_eq!(request.schedule_repeat_period, Some(86400));
+            assert!(request.invert_media);
+        } else {
+            let request =
+                tl::functions::messages::SendMultiMedia::from_boxed_bytes(request).unwrap();
+            check!(request);
+            assert!(request.invert_media);
         }
         Ok(tl::enums::Updates::TooLong.to_bytes())
     })
@@ -895,10 +901,16 @@ async fn messages_are_sent_with_every_option() {
 
     let message = InputMessage::new().text("a").options(all_options());
     client.send_message(chat(), message.clone()).await.unwrap();
-    client
-        .send_message(chat(), message.media(photo().media.unwrap()))
-        .await
-        .unwrap();
+    let message = message.invert_media(true).media(photo().media.unwrap());
+    client.send_message(chat(), message).await.unwrap();
+    // Those of the first media are only used if there's no other.
+    let first = || photo().invert_media(true).reply_to(Some(100));
+    for medias in [vec![first()], vec![first(), photo()]] {
+        client
+            .send_album_with_options(chat(), medias, all_options())
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]

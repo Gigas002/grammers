@@ -20,6 +20,7 @@ pub struct InputMedia {
     pub(crate) entities: Vec<tl::enums::MessageEntity>,
     pub(crate) reply_to: Option<ReplyTo>,
     pub(crate) silent: bool,
+    pub(crate) invert_media: bool,
     pub(crate) caption: String,
     pub media: Option<tl::enums::InputMedia>,
     media_ttl: Option<i32>,
@@ -221,6 +222,14 @@ impl InputMedia {
     /// is also only used from the first media.
     pub fn reply<R: Into<ReplyTo>>(mut self, reply_to: R) -> Self {
         self.reply_to = Some(reply_to.into());
+        self
+    }
+
+    /// Whether the caption is shown above the media.
+    ///
+    /// Only the `invert_media` from the first media item is used.
+    pub fn invert_media(mut self, invert_media: bool) -> Self {
+        self.invert_media = invert_media;
         self
     }
 

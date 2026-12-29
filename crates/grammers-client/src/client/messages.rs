@@ -18,7 +18,7 @@ use tracing::{Level, enabled, warn};
 
 use super::{Client, IterBuffer, NOT_MODIFIED_REASON};
 use crate::media::{InputMedia, Media};
-use crate::message::{InputMessage, InputReactions, Message, ReplyTo, SendOptions};
+use crate::message::{InputMessage, InputReactions, Message, SendOptions};
 use crate::utils::{generate_random_id, generate_random_ids};
 
 async fn map_random_ids_to_messages(
@@ -763,7 +763,33 @@ impl Client {
     pub async fn send_album<C: Into<PeerRef>>(
         &self,
         peer: C,
+        medias: Vec<InputMedia>,
+    ) -> Result<Vec<Option<Message>>, InvocationError> {
+        self.send_album_with_options(peer, medias, SendOptions::new())
+            .await
+    }
+
+    /// Sends an album like [`Client::send_album`], with options that are the same for all of it.
+    ///
+    /// The first media can still say what the album replies to, or that it's silent, if the options
+    /// don't.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # async fn f(forum: grammers_session::types::PeerRef, medias: Vec<grammers_client::media::InputMedia>, client: grammers_client::Client) -> Result<(), Box<dyn std::error::Error>> {
+    /// use grammers_client::message::SendOptions;
+    ///
+    /// let options = SendOptions::new().topic(5).protected(true);
+    /// client.send_album_with_options(forum, medias, options).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn send_album_with_options<C: Into<PeerRef>>(
+        &self,
+        peer: C,
         mut medias: Vec<InputMedia>,
+        mut options: SendOptions,
     ) -> Result<Vec<Option<Message>>, InvocationError> {
         let peer = peer.into();
 
@@ -799,8 +825,12 @@ impl Client {
 
         medias.retain(|media| media.media.is_some());
 
-        let (first_media_reply_to, first_media_silent) = match medias.first() {
-            Some(media) => (media.reply_to.clone(), media.silent),
+        let invert_media = match medias.first_mut() {
+            Some(first) => {
+                options.silent |= first.silent;
+                options.reply_to = options.reply_to.or_else(|| first.reply_to.take());
+                first.invert_media
+            }
             None => {
                 return Err(InvocationError::Dropped(
                     "No media left after filtering out empty media.",
@@ -809,12 +839,12 @@ impl Client {
         };
         if medias.len() == 1 {
             let first_media = medias.into_iter().next().unwrap();
-            let mut message = InputMessage::new()
+            let message = InputMessage::new()
                 .text(first_media.caption)
                 .fmt_entities(first_media.entities)
-                .silent(first_media.silent)
+                .invert_media(invert_media)
+                .options(options)
                 .media(first_media.media.unwrap());
-            message.options.reply_to = first_media.reply_to;
             return self
                 .send_message(peer, message)
                 .await
@@ -840,21 +870,21 @@ impl Client {
 
         let updates = self
             .invoke(&tl::functions::messages::SendMultiMedia {
-                silent: first_media_silent,
-                background: false,
-                clear_draft: false,
+                silent: options.silent,
+                background: options.background,
+                clear_draft: options.clear_draft,
                 peer: peer.into(),
-                reply_to: first_media_reply_to.as_ref().map(ReplyTo::to_raw),
-                schedule_date: None,
+                reply_to: self.raw_reply_to(peer, &options).await?,
+                schedule_date: options.schedule_date,
                 multi_media,
-                send_as: None,
-                noforwards: false,
-                update_stickersets_order: false,
-                invert_media: false,
+                send_as: options.send_as.map(Into::into),
+                noforwards: options.protected,
+                update_stickersets_order: options.update_sticker_sets,
+                invert_media,
                 quick_reply_shortcut: None,
-                effect: None,
-                allow_paid_floodskip: false,
-                allow_paid_stars: None,
+                effect: options.effect,
+                allow_paid_floodskip: options.allow_paid_broadcast,
+                allow_paid_stars: options.paid_stars,
             })
             .await?;
 
