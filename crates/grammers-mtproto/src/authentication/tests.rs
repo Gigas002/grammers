@@ -34,7 +34,7 @@ fn emulate_successful_auth_key_gen_flow() -> Result<(), Error> {
     assert_eq!(request.to_bytes(), step1_request);
     let response = tl::enums::ResPq::from_bytes(&step1_response).unwrap();
 
-    let (request, data) = do_step2(data, response, &step2_random)?;
+    let (request, data) = do_step2(data, response, &step2_random, None)?;
     assert_eq!(request.to_bytes(), step2_request);
     let response = tl::enums::ServerDhParams::from_bytes(&step2_response).unwrap();
 
@@ -69,7 +69,7 @@ fn step2_rejects_bad_nonce_pq_size_and_unknown_fingerprints() {
         server_public_key_fingerprints: vec![-3414540481677951611],
     });
     assert!(matches!(
-        do_step2(Step1 { nonce: data.nonce }, bad_nonce, &rnd),
+        do_step2(Step1 { nonce: data.nonce }, bad_nonce, &rnd, None),
         Err(Error::InvalidNonce { .. })
     ));
 
@@ -81,7 +81,7 @@ fn step2_rejects_bad_nonce_pq_size_and_unknown_fingerprints() {
         server_public_key_fingerprints: vec![-3414540481677951611],
     });
     assert!(matches!(
-        do_step2(Step1 { nonce: data.nonce }, bad_pq, &rnd),
+        do_step2(Step1 { nonce: data.nonce }, bad_pq, &rnd, None),
         Err(Error::InvalidPqSize { size: 3 })
     ));
 
@@ -93,7 +93,7 @@ fn step2_rejects_bad_nonce_pq_size_and_unknown_fingerprints() {
         server_public_key_fingerprints: vec![42],
     });
     assert!(matches!(
-        do_step2(Step1 { nonce: data.nonce }, bad_fp, &rnd),
+        do_step2(Step1 { nonce: data.nonce }, bad_fp, &rnd, None),
         Err(Error::UnknownFingerprints { .. })
     ));
 }
@@ -187,7 +187,7 @@ fn step2_rejects_pq_without_two_factors() {
             server_public_key_fingerprints: vec![-3414540481677951611],
         });
         assert_eq!(
-            do_step2(data, response, &[0x22; 32 + 224]).map(|_| ()),
+            do_step2(data, response, &[0x22; 32 + 224], None).map(|_| ()),
             Err(Error::InvalidPq { got: pq })
         );
     }
@@ -226,4 +226,47 @@ fn finished_debug_does_not_show_the_key() {
         format!("{finished:?}"),
         r#"Finished { auth_key: "[REDACTED]", time_offset: 1, first_salt: 2 }"#
     );
+}
+
+#[test]
+fn step2_for_the_cdn_only_uses_its_keys() {
+    const KEY: &str = "\
+-----BEGIN RSA PUBLIC KEY-----
+MIIBCgKCAQEAzeFcQCp6DkDyKdM6t36hojo6ZKyHWimLcVzINfFlqkK34ZE47CX2
+hN51wKu9OLc3MWIbzM/lc1HfJ5t1EkAYbHbrewrouf4RcCmvNwCh6EXTl3ed88Ei
+MdanOBMD9sQQ5c5b7L+l+5dgQ8TaY06MYP8zJaBz20AHAKw1dCLUOowea59XpBof
+l3y4Jb4wGYs0zItNRAYiVYXkT2/iNfoWMRf4cLOnvH35UH5T66zsmvy9oB6JejNQ
+jviNFowoGVbMFzvXCaLXK7iwxMt7ZcX4CiTST6y5w/EJlp3n45/sqbpmmTD4uyDo
+QVJlMMN6PSFzfm0cT1ourZ4Hf+6uIH5bqwIDAQAB
+-----END RSA PUBLIC KEY-----";
+    const MAIN_FINGERPRINT: i64 = -3414540481677951611;
+
+    let key = RsaKey::from_pem(KEY).unwrap();
+    let step2 = |fingerprints: &[i64], cdn| {
+        let (request, data) = do_step1(&[0x11; 16]).unwrap();
+        let response = tl::types::ResPq {
+            nonce: request.nonce,
+            server_nonce: [0x33; 16],
+            pq: 1470626929934143021u64.to_be_bytes().to_vec(),
+            server_public_key_fingerprints: fingerprints.to_vec(),
+        };
+        do_step2(data, response.into(), &[0x22; 32 + 224], cdn)
+    };
+    let cdn = CdnParams {
+        keys: std::slice::from_ref(&key),
+        dc_id: 203,
+        expires_in: 60,
+    };
+
+    let fingerprint = key.fingerprint();
+    let (request, _) = step2(&[MAIN_FINGERPRINT, 1, fingerprint], Some(cdn)).unwrap();
+    assert_eq!(request.public_key_fingerprint, fingerprint);
+    assert_eq!(request.encrypted_data.len(), 256);
+
+    for (fingerprint, cdn) in [(MAIN_FINGERPRINT, Some(cdn)), (fingerprint, None)] {
+        assert!(matches!(
+            step2(&[fingerprint], cdn),
+            Err(Error::UnknownFingerprints { .. })
+        ));
+    }
 }

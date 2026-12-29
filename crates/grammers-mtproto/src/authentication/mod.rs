@@ -37,6 +37,7 @@
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub use grammers_crypto::rsa::Key as RsaKey;
 use grammers_crypto::{AuthKey, check_dh_prime, dh, factorize, rsa};
 use grammers_tl_types::{self as tl, Cursor, Deserializable, Serializable};
 use sha1::{Digest, Sha1};
@@ -223,13 +224,42 @@ pub fn step2(
         buffer
     };
 
-    do_step2(data, response, &random_bytes)
+    do_step2(data, response, &random_bytes, None)
+}
+
+/// What is different when generating an Authorization Key for a datacenter of the CDN.
+#[derive(Clone, Copy, Debug)]
+pub struct CdnParams<'a> {
+    /// The keys of the datacenter, which are not the ones that all others have.
+    pub keys: &'a [RsaKey],
+    /// The datacenter.
+    pub dc_id: i32,
+    /// After how many seconds the server will forget the Authorization Key.
+    pub expires_in: i32,
+}
+
+/// The second step to generate an Authorization Key for a datacenter of the CDN.
+///
+/// The rest of the steps are the same.
+pub fn step2_cdn(
+    data: Step1,
+    response: tl::enums::ResPq,
+    params: CdnParams,
+) -> Result<(tl::functions::ReqDhParams, Step2), Error> {
+    let random_bytes = {
+        let mut buffer = [0; 32 + 224];
+        getrandom::fill(&mut buffer).expect("failed to generate secure data for auth key");
+        buffer
+    };
+
+    do_step2(data, response, &random_bytes, Some(params))
 }
 
 fn do_step2(
     data: Step1,
     response: tl::enums::ResPq,
     random_bytes: &[u8; 32 + 224],
+    cdn: Option<CdnParams>,
 ) -> Result<(tl::functions::ReqDhParams, Step2), Error> {
     // Step 2. Validate the PQ response. Return `(p, q)` if it's valid.
     let Step1 { nonce } = data;
@@ -282,33 +312,51 @@ fn do_step2(
 
     // "pq is a representation of a natural number (in binary big endian format)"
     // https://core.telegram.org/mtproto/auth_key#dh-exchange-initiation
-    let pq_inner_data = tl::enums::PQInnerData::Data(tl::types::PQInnerData {
-        pq: pq.to_be_bytes().to_vec(),
-        p: p_bytes.clone(),
-        q: q_bytes.clone(),
-        nonce,
-        server_nonce: res_pq.server_nonce,
-        new_nonce,
-    })
-    .to_bytes();
+    let pq_inner_data: tl::enums::PQInnerData = match cdn {
+        None => tl::types::PQInnerData {
+            pq: pq.to_be_bytes().to_vec(),
+            p: p_bytes.clone(),
+            q: q_bytes.clone(),
+            nonce,
+            server_nonce: res_pq.server_nonce,
+            new_nonce,
+        }
+        .into(),
+        Some(cdn) => tl::types::PQInnerDataTempDc {
+            pq: pq.to_be_bytes().to_vec(),
+            p: p_bytes.clone(),
+            q: q_bytes.clone(),
+            nonce,
+            server_nonce: res_pq.server_nonce,
+            new_nonce,
+            dc: cdn.dc_id,
+            expires_in: cdn.expires_in,
+        }
+        .into(),
+    };
+    let pq_inner_data = pq_inner_data.to_bytes();
 
     // sha_digest + data + random_bytes
-    let fingerprint = match res_pq
+    let find_key = |&fingerprint: &i64| {
+        let key = match cdn {
+            None => key_for_fingerprint(fingerprint),
+            Some(cdn) => cdn
+                .keys
+                .iter()
+                .find(|key| key.fingerprint() == fingerprint)
+                .cloned(),
+        };
+        key.map(|key| (fingerprint, key))
+    };
+    let Some((fingerprint, key)) = res_pq
         .server_public_key_fingerprints
         .iter()
-        .cloned()
-        .find(|&fingerprint| key_for_fingerprint(fingerprint).is_some())
-    {
-        Some(x) => x,
-        None => {
-            return Err(Error::UnknownFingerprints {
-                fingerprints: res_pq.server_public_key_fingerprints.clone(),
-            });
-        }
+        .find_map(find_key)
+    else {
+        return Err(Error::UnknownFingerprints {
+            fingerprints: res_pq.server_public_key_fingerprints.clone(),
+        });
     };
-
-    // Safe to unwrap because we found it just above
-    let key = key_for_fingerprint(fingerprint).unwrap();
     let ciphertext = rsa::encrypt_hashed(&pq_inner_data, &key, &random_bytes);
 
     Ok((
