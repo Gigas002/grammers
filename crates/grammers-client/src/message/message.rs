@@ -829,10 +829,9 @@ impl Message {
     /// No changes will be made to the message if it fails to be fetched.
     ///
     /// Shorthand for `Client::get_messages_by_id`.
-    pub async fn refetch(&self) -> Result<(), InvocationError> {
-        // When fetching a single message, if it fails, Telegram should respond with RPC error.
-        // If it succeeds we will have the single message present which we can unwrap.
-        self.client
+    pub async fn refetch(&mut self) -> Result<(), InvocationError> {
+        let message = self
+            .client
             .get_messages_by_id(
                 self.peer_ref()
                     .await?
@@ -841,9 +840,11 @@ impl Message {
             )
             .await?
             .pop()
-            .unwrap()
-            .unwrap();
-        todo!("actually mutate self after get_messages_by_id returns `Message`")
+            .flatten()
+            .filter(|message| !matches!(message.raw, tl::enums::Message::Empty(_)))
+            .ok_or(InvocationError::Dropped("the message no longer exists"))?;
+        *self = message;
+        Ok(())
     }
 
     /// Download the message media in this message if applicable.

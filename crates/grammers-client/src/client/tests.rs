@@ -67,3 +67,33 @@ async fn search_all_messages_returns_those_with_low_ids() {
     }
     assert_eq!(dates, (1..=250).rev().collect::<Vec<_>>());
 }
+
+#[tokio::test]
+async fn refetch_updates_the_message() {
+    let mut requests = 0;
+    let client = test_server::client(move |_, _| {
+        requests += 1;
+        messages_slice(match requests {
+            1 => vec![message(5, PeerId::chat_unchecked(CHAT), 1, "old")],
+            2 => vec![message(5, PeerId::chat_unchecked(CHAT), 1, "new")],
+            _ => vec![
+                tl::types::MessageEmpty {
+                    id: 5,
+                    peer_id: None,
+                }
+                .into(),
+            ],
+        })
+    })
+    .await;
+    let mut messages = client.get_messages_by_id(chat(), &[5]).await.unwrap();
+    let mut message = messages.pop().unwrap().unwrap();
+    assert_eq!(message.text(), "old");
+
+    message.refetch().await.unwrap();
+    assert_eq!(message.text(), "new");
+
+    // Once it's deleted, the last contents are kept.
+    assert!(message.refetch().await.is_err());
+    assert_eq!(message.text(), "new");
+}
