@@ -20,7 +20,7 @@ use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
 use crate::client::{PasswordToken, SignInError};
 use crate::media::{InputMedia, InputVideo, Uploaded};
 use crate::message::{
-    ForwardOptions, InputMessage, InputRichMessage, Message, ReplyTo, SendOptions,
+    ForwardOptions, InputMessage, InputRichMessage, Message, PinOptions, ReplyTo, SendOptions,
 };
 use crate::peer::{Role, User};
 use crate::test_server::{self, DH_PRIME, HOME_DC, OTHER_DC, SELF_ID, message, messages_slice};
@@ -994,6 +994,70 @@ async fn messages_are_forwarded_with_every_option() {
         ..default.clone()
     };
     assert_eq!(*requests, [every_option, copy, default]);
+}
+
+#[tokio::test]
+async fn messages_are_deleted_for_everyone_or_only_for_yourself() {
+    let client = test_server::client(|_, request| {
+        // How many are deleted says which request it was.
+        let pts_count =
+            if tl::functions::channels::DeleteMessages::from_boxed_bytes(request).is_ok() {
+                3
+            } else {
+                let request =
+                    tl::functions::messages::DeleteMessages::from_boxed_bytes(request).unwrap();
+                assert_eq!(request.id, [1, 2]);
+                if request.revoke { 2 } else { 1 }
+            };
+        let affected: tl::enums::messages::AffectedMessages =
+            tl::types::messages::AffectedMessages { pts: 1, pts_count }.into();
+        Ok(affected.to_bytes())
+    })
+    .await;
+    let channel = PeerId::channel_unchecked(1).to_ambient_ref();
+
+    let ids = &[1, 2];
+    assert_eq!(client.delete_messages(channel, ids).await.unwrap(), 3);
+    assert_eq!(client.delete_messages(chat(), ids).await.unwrap(), 2);
+    assert_eq!(client.delete_messages_for_me(chat(), ids).await.unwrap(), 1);
+    // They would be deleted for everyone.
+    let result = client.delete_messages_for_me(channel, ids).await;
+    assert!(matches!(result, Err(InvocationError::Dropped(_))));
+}
+
+#[tokio::test]
+async fn messages_are_pinned_with_options() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::clone(&requests);
+    let client = test_server::client(move |_, request| {
+        let request =
+            tl::functions::messages::UpdatePinnedMessage::from_boxed_bytes(request).unwrap();
+        assert_eq!(request.id, 1);
+        let mut requests = received.lock().unwrap();
+        requests.push((request.silent, request.pm_oneside, request.unpin));
+        Ok(tl::enums::Updates::TooLong.to_bytes())
+    })
+    .await;
+
+    client.pin_message(chat(), 1).await.unwrap();
+    for options in [
+        PinOptions::new().notify(true),
+        PinOptions::new().only_for_me(true),
+    ] {
+        client
+            .pin_message_with_options(chat(), 1, options)
+            .await
+            .unwrap();
+    }
+    client.unpin_message(chat(), 1).await.unwrap();
+
+    let expected = [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (true, false, true),
+    ];
+    assert_eq!(*requests.lock().unwrap(), expected);
 }
 
 #[tokio::test]

@@ -18,7 +18,9 @@ use tracing::{Level, enabled, warn};
 
 use super::{Client, IterBuffer, NOT_MODIFIED_REASON};
 use crate::media::{InputMedia, Media};
-use crate::message::{ForwardOptions, InputMessage, InputReactions, Message, SendOptions};
+use crate::message::{
+    ForwardOptions, InputMessage, InputReactions, Message, PinOptions, SendOptions,
+};
 use crate::utils::{generate_random_id, generate_random_ids};
 
 async fn map_random_ids_to_messages(
@@ -964,7 +966,8 @@ impl Client {
     ///
     /// </div>
     ///
-    /// The messages are deleted for both ends.
+    /// The messages are deleted for everyone. To delete them only for yourself, use
+    /// [`Client::delete_messages_for_me`].
     ///
     /// The amount of deleted messages is returned (it might be less than the amount of input
     /// message IDs if some of them were already missing). It is not possible to find out which
@@ -990,20 +993,56 @@ impl Client {
         message_ids: &[i32],
     ) -> Result<usize, InvocationError> {
         let peer = peer.into();
-        let tl::enums::messages::AffectedMessages::Messages(affected) =
-            if peer.id.kind() == PeerKind::Channel {
-                self.invoke(&tl::functions::channels::DeleteMessages {
-                    channel: peer.into(),
-                    id: message_ids.to_vec(),
-                })
-                .await
-            } else {
-                self.invoke(&tl::functions::messages::DeleteMessages {
-                    revoke: true,
-                    id: message_ids.to_vec(),
-                })
-                .await
-            }?;
+        if peer.id.kind() != PeerKind::Channel {
+            return self.delete_chat_messages(message_ids, true).await;
+        }
+        let tl::enums::messages::AffectedMessages::Messages(affected) = self
+            .invoke(&tl::functions::channels::DeleteMessages {
+                channel: peer.into(),
+                id: message_ids.to_vec(),
+            })
+            .await?;
+
+        Ok(affected.pts_count as usize)
+    }
+
+    /// Deletes messages like [`Client::delete_messages`], but only for yourself.
+    ///
+    /// Messages of channels and supergroups are always deleted for everyone, so this fails without
+    /// deleting any of them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # async fn f(peer: grammers_session::types::PeerRef, client: grammers_client::Client) -> Result<(), Box<dyn std::error::Error>> {
+    /// client.delete_messages_for_me(peer, &[123, 456]).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn delete_messages_for_me<C: Into<PeerRef>>(
+        &self,
+        peer: C,
+        message_ids: &[i32],
+    ) -> Result<usize, InvocationError> {
+        if peer.into().id.kind() == PeerKind::Channel {
+            return Err(InvocationError::Dropped(
+                "messages of channels and supergroups can only be deleted for everyone",
+            ));
+        }
+        self.delete_chat_messages(message_ids, false).await
+    }
+
+    async fn delete_chat_messages(
+        &self,
+        message_ids: &[i32],
+        revoke: bool,
+    ) -> Result<usize, InvocationError> {
+        let tl::enums::messages::AffectedMessages::Messages(affected) = self
+            .invoke(&tl::functions::messages::DeleteMessages {
+                revoke,
+                id: message_ids.to_vec(),
+            })
+            .await?;
 
         Ok(affected.pts_count as usize)
     }
@@ -1357,7 +1396,31 @@ impl Client {
         peer: C,
         message_id: i32,
     ) -> Result<(), InvocationError> {
-        self.update_pinned(peer.into(), message_id, true).await
+        self.pin_message_with_options(peer, message_id, PinOptions::new())
+            .await
+    }
+
+    /// Pin a message like [`Client::pin_message`], with options.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # async fn f(group: grammers_session::types::PeerRef, client: grammers_client::Client) -> Result<(), Box<dyn std::error::Error>> {
+    /// use grammers_client::message::PinOptions;
+    ///
+    /// let options = PinOptions::new().notify(true);
+    /// client.pin_message_with_options(group, 123, options).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn pin_message_with_options<C: Into<PeerRef>>(
+        &self,
+        peer: C,
+        message_id: i32,
+        options: PinOptions,
+    ) -> Result<(), InvocationError> {
+        self.update_pinned(peer.into(), message_id, true, options)
+            .await
     }
 
     /// Unpin a message from the peer.
@@ -1376,7 +1439,8 @@ impl Client {
         peer: C,
         message_id: i32,
     ) -> Result<(), InvocationError> {
-        self.update_pinned(peer.into(), message_id, false).await
+        self.update_pinned(peer.into(), message_id, false, PinOptions::new())
+            .await
     }
 
     async fn update_pinned(
@@ -1384,11 +1448,12 @@ impl Client {
         peer: PeerRef,
         id: i32,
         pin: bool,
+        options: PinOptions,
     ) -> Result<(), InvocationError> {
         self.invoke(&tl::functions::messages::UpdatePinnedMessage {
-            silent: true,
+            silent: !options.notify,
             unpin: !pin,
-            pm_oneside: false,
+            pm_oneside: options.only_for_me,
             peer: peer.into(),
             id,
         })

@@ -27,12 +27,12 @@ with Telegram's servers.
 | Account and profile | 11 | | 42 | | 53 |
 | Contacts and users | 11 | | 21 | | 32 |
 | Lists of chats, folders and search | 11 | | 34 | | 45 |
-| Sending and editing messages | 18 | 2 | 12 | | 32 |
+| Sending and editing messages | 19 | 1 | 12 | | 32 |
 | Reading messages | 22 | 2 | 42 | | 66 |
 | Text | 2 | 1 | 2 | 10 | 15 |
 | Reactions, polls and checklists | 10 | | 15 | | 25 |
 | Topics | 9 | | 26 | | 35 |
-| Groups and channels | 30 | 1 | 59 | | 90 |
+| Groups and channels | 31 | | 59 | | 90 |
 | Notifications | 3 | | 12 | | 15 |
 | Files | 6 | | 21 | 5 | 32 |
 | Stickers, emoji and backgrounds | 6 | | 64 | | 70 |
@@ -47,7 +47,7 @@ with Telegram's servers.
 | Network and proxies | 1 | 6 | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **236** | **20** | **851** | **40** | **1147** |
+| **All** | **238** | **18** | **851** | **40** | **1147** |
 
 ## What has no function
 
@@ -157,7 +157,7 @@ TDLib also does this without being asked, or behind an option:
 | `sendMessage` | Partly → 7 | `Client::send_message` with `SendOptions` and `ReplyTo`; without suggesting posts to a channel, and quotes of rich messages |
 | `sendMessageAlbum` | Covered | `Client::send_album`, `Client::send_album_with_options` |
 | `forwardMessages` | Covered | `Client::forward_messages`, `Client::forward_messages_with_options` |
-| `deleteMessages` | Partly → 2 | `Client::delete_messages`; always for everyone |
+| `deleteMessages` | Covered | `Client::delete_messages`, `Client::delete_messages_for_me` |
 | `sendBotStartMessage` | Covered | `Client::start_bot` |
 | `sendInlineQueryResultMessage` | Covered | `InlineResult::send_with_options` |
 | `editMessageText`, `editMessageLiveLocation`, `editMessageChecklist`, `editMessageMedia`, `editMessageCaption`, `editMessageReplyMarkup` | Covered | `Client::edit_message` |
@@ -245,7 +245,7 @@ TDLib also does this without being asked, or behind an option:
 | `createNewBasicGroupChat`, `createNewSupergroupChat`, `upgradeBasicGroupChatToSupergroupChat` | Covered | `Client::create_group`, `Client::create_channel`, `Client::migrate_group_to_supergroup` |
 | `setChatTitle`, `setChatDescription`, `setSupergroupUsername` | Covered | `Client::edit_title`, `Client::edit_about`, `Client::edit_username` |
 | `setChatPermissions`, `setChatSlowModeDelay`, `setChatAvailableReactions`, `setChatDiscussionGroup` | Covered | `Client::set_default_banned_rights`, `Client::set_slowmode_delay`, `Client::set_chat_available_reactions`, `Client::set_discussion_group` |
-| `pinChatMessage` | Partly → 2 | `Client::pin_message`; always silent and for both sides |
+| `pinChatMessage` | Covered | `Client::pin_message`, `Client::pin_message_with_options` |
 | `unpinChatMessage`, `unpinAllChatMessages` | Covered | `Client::unpin_message`, `Client::unpin_all_messages` |
 | `joinChat`, `leaveChat` | Covered | `Client::join_chat`, `Client::leave_chat` |
 | `getChatMember`, `searchChatMembers`, `getChatAdministrators`, `getSupergroupMembers` | Covered | `Client::get_permissions`, `Client::iter_participants` |
