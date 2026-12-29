@@ -811,3 +811,23 @@ async fn inline_results_end_with_an_empty_offset() {
     assert_eq!(results.next().await.unwrap().unwrap().id(), "1");
     assert!(results.next().await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn very_long_bans_do_not_end_early() {
+    let client = test_server::client(|_, request| {
+        let request = tl::functions::channels::EditBanned::from_boxed_bytes(request).unwrap();
+        let tl::enums::ChatBannedRights::Rights(rights) = request.banned_rights;
+        assert_eq!(rights.until_date, i32::MAX);
+        Ok(tl::enums::Updates::TooLong.to_bytes())
+    })
+    .await;
+
+    client
+        .set_banned_rights(
+            PeerId::channel_unchecked(CHAT).to_ambient_ref(),
+            PeerId::user_unchecked(1).to_ambient_ref(),
+        )
+        .duration(Duration::from_secs(u64::from(u32::MAX)))
+        .await
+        .unwrap();
+}

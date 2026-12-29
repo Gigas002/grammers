@@ -560,8 +560,10 @@ impl<F: Future<Output = BuilderRes>> BannedRightsBuilder<F> {
         self.inner_mut().rights.until_date = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("system time is before epoch")
-            .as_secs() as i32
-            + val.as_secs() as i32;
+            .as_secs()
+            .saturating_add(val.as_secs())
+            .try_into()
+            .unwrap_or(i32::MAX);
 
         self
     }
