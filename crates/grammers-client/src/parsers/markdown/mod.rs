@@ -374,7 +374,7 @@ pub fn generate_markdown_message(message: &str, entities: &[tl::enums::MessageEn
             ME::TonAddress(_) => {}
         });
 
-    inject_into_message(message, insertions)
+    inject_into_message(message, insertions, |_| None)
 }
 
 #[cfg(test)]

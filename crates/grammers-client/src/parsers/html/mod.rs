@@ -20,8 +20,8 @@ use jiff::fmt::temporal::DateTimeParser;
 use jiff::{Timestamp, tz};
 
 use super::common::{
-    MENTION_URL_PREFIX, Segment, after, before, inject_into_message, telegram_string_len,
-    update_entity_len,
+    MENTION_URL_PREFIX, Segment, after, before, escape_html, inject_into_message,
+    telegram_string_len, update_entity_len,
 };
 
 const CODE_LANG_PREFIX: &str = "language-";
@@ -265,6 +265,9 @@ pub fn parse_html_message(message: &str) -> (String, Vec<tl::enums::MessageEntit
 }
 
 /// Combine plain text and the list of formatting entities understood by Telegram into HTML.
+///
+/// The text is escaped, so it can't add more tags than those of the entities. The scheme of the
+/// URLs is not checked.
 pub fn generate_html_message(message: &str, entities: &[tl::enums::MessageEntity]) -> String {
     use grammers_tl_types::enums::MessageEntity as ME;
 
@@ -328,7 +331,7 @@ pub fn generate_html_message(message: &str, entities: &[tl::enums::MessageEntity
                         before(i, 0, e.offset),
                         Segment::Fixed("<pre><code class=\"language-"),
                     ));
-                    insertions.push((before(i, 1, e.offset), Segment::String(&e.language)));
+                    insertions.push((before(i, 1, e.offset), Segment::Attribute(&e.language)));
                     insertions.push((before(i, 2, e.offset), Segment::Fixed("\">")));
                     insertions.push((
                         after(i, 0, e.offset + e.length),
@@ -338,7 +341,7 @@ pub fn generate_html_message(message: &str, entities: &[tl::enums::MessageEntity
             }
             ME::TextUrl(e) => {
                 insertions.push((before(i, 0, e.offset), Segment::Fixed("<a href=\"")));
-                insertions.push((before(i, 1, e.offset), Segment::String(&e.url)));
+                insertions.push((before(i, 1, e.offset), Segment::Attribute(&e.url)));
                 insertions.push((before(i, 2, e.offset), Segment::Fixed("\">")));
                 insertions.push((after(i, 0, e.offset + e.length), Segment::Fixed("</a>")));
             }
@@ -439,7 +442,7 @@ pub fn generate_html_message(message: &str, entities: &[tl::enums::MessageEntity
             ME::TonAddress(_) => {}
         });
 
-    inject_into_message(message, insertions)
+    inject_into_message(message, insertions, escape_html)
 }
 
 /// Parse a regular `<time>` HTML tag into a Telegram message entity.

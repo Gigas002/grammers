@@ -13,7 +13,7 @@ use std::cmp::Ordering;
 #[cfg(any(feature = "markdown", feature = "html"))]
 use std::fmt::{self, Write as _};
 
-#[cfg(any(feature = "markdown", feature = "html"))]
+#[cfg(feature = "html")]
 use jiff::Timestamp;
 
 pub const MENTION_URL_PREFIX: &str = "tg://user?id=";
@@ -100,8 +100,13 @@ impl PartialOrd for Position {
 #[derive(Debug)]
 pub enum Segment<'a> {
     Fixed(&'static str),
+    #[cfg(feature = "markdown")]
     String(&'a str),
+    /// The value of an HTML attribute.
+    #[cfg(feature = "html")]
+    Attribute(&'a str),
     Number(i64),
+    #[cfg(feature = "html")]
     Timestamp(Timestamp),
 }
 
@@ -110,7 +115,10 @@ impl<'a> Segment<'a> {
     fn len(&self) -> usize {
         match self {
             Self::Fixed(s) => s.len(),
+            #[cfg(feature = "markdown")]
             Self::String(s) => s.len(),
+            #[cfg(feature = "html")]
+            Self::Attribute(s) => s.len(),
             Self::Number(n) => {
                 let minus_sign = usize::from(*n < 0);
                 let digits = n
@@ -119,6 +127,7 @@ impl<'a> Segment<'a> {
                     .map_or(1, |d| d as usize + 1);
                 minus_sign + digits
             }
+            #[cfg(feature = "html")]
             Self::Timestamp(_) => 25, // "2000-01-01T00:00:00+00:00".len()
         }
     }
@@ -129,8 +138,15 @@ impl<'a> fmt::Display for Segment<'a> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Fixed(s) => f.write_str(s),
+            #[cfg(feature = "markdown")]
             Self::String(s) => f.write_str(s),
+            #[cfg(feature = "html")]
+            Self::Attribute(s) => s.chars().try_for_each(|ch| match escape_html(ch) {
+                Some(escaped) => f.write_str(escaped),
+                None => f.write_char(ch),
+            }),
             Self::Number(s) => write!(f, "{s}"),
+            #[cfg(feature = "html")]
             Self::Timestamp(t) => write!(f, "{t}"),
         }
     }
@@ -160,14 +176,31 @@ pub fn after(index: usize, part: u8, offset: i32) -> Position {
     }
 }
 
-/// Inject multiple text segments into a message.
+/// How to write a character in HTML, if it has a meaning in it.
+#[cfg(feature = "html")]
+pub fn escape_html(ch: char) -> Option<&'static str> {
+    match ch {
+        '&' => Some("&amp;"),
+        '<' => Some("&lt;"),
+        '>' => Some("&gt;"),
+        '"' => Some("&quot;"),
+        _ => None,
+    }
+}
+
+/// Inject multiple text segments into a message, whose characters are replaced by what `escape`
+/// returns for them.
 ///
 /// The insertions do not need to be sorted before-hand, as this method takes care of that.
 /// Offsets are measured in UTF-16 code units; negative offsets clamp to `0`, offsets past
 /// the end append to the tail, and offsets landing mid-surrogate-pair snap to the next valid
 /// character boundary without panicking or corrupting UTF-8.
 #[cfg(any(feature = "markdown", feature = "html"))]
-pub fn inject_into_message<'a, I>(message: &str, insertions: I) -> String
+pub fn inject_into_message<'a, I>(
+    message: &str,
+    insertions: I,
+    escape: impl Fn(char) -> Option<&'static str>,
+) -> String
 where
     I: IntoIterator<Item = (Position, Segment<'a>)>,
 {
@@ -197,7 +230,10 @@ where
                 break;
             }
         }
-        result.push(ch);
+        match escape(ch) {
+            Some(escaped) => result.push_str(escaped),
+            None => result.push(ch),
+        }
         utf16_pos += ch.len_utf16();
     }
 
