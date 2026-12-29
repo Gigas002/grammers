@@ -85,6 +85,17 @@ async fn read_is_plain(stream: &mut TcpStream) -> bool {
     }
 }
 
+/// A sender that the server already disconnected.
+async fn closed_sender() -> Sender<Box<dyn Transport + Send>, mtp::Encrypted> {
+    let (listener, address) = listen().await;
+    let transport: Box<dyn Transport + Send> = Box::new(transport::Full::new());
+    let sender = connect_with_auth(transport, ServerAddr::Tcp { address }, [0x42; 256])
+        .await
+        .unwrap();
+    drop(listener.accept().await.unwrap());
+    sender
+}
+
 // The answer to an unknown key was wrapped in another error than the one the pool looked for. The
 // key was never replaced, and nothing worked again with that session.
 #[tokio::test]
@@ -216,16 +227,7 @@ async fn connecting_has_a_time_limit() {
 // error that says the pool is not running and which is not retried.
 #[tokio::test]
 async fn requests_of_a_failed_connection_get_its_error() {
-    let (listener, address) = listen().await;
-    let addr = ServerAddr::Tcp { address };
-    let sender = connect_with_auth(
-        Box::new(transport::Full::new()) as Box<dyn transport::Transport + Send>,
-        addr,
-        [0x42; 256],
-    )
-    .await
-    .unwrap();
-    drop(listener.accept().await.unwrap());
+    let sender = closed_sender().await;
 
     let (rpc_tx, rpc_rx) = mpsc::unbounded_channel();
     let results = (0..100)
@@ -244,4 +246,24 @@ async fn requests_of_a_failed_connection_get_its_error() {
         assert!(matches!(result, Err(InvocationError::Io(_))), "{result:?}");
     }
     assert!(rpc_tx.is_closed());
+}
+
+// With the channel full, the notice was lost like any other update. Nothing asked for the missed
+// updates, or connected again, until the next request.
+#[tokio::test]
+async fn closed_home_connection_is_notified_with_a_full_channel() {
+    let params = ConnectionParams {
+        updates_channel_capacity: 1.try_into().unwrap(),
+        ..Default::default()
+    };
+    let mut pool = SenderPool::with_configuration(Arc::new(MemorySession::default()), 1, params);
+    let updates_tx = pool.runner.updates_tx.clone();
+    updates_tx.try_send(UpdatesLike::MalformedUpdates).unwrap();
+
+    let (_rpc_tx, rpc_rx) = mpsc::unbounded_channel();
+    run_sender(closed_sender().await, rpc_rx, updates_tx, true).await;
+
+    let mut received = || pool.updates.try_recv();
+    assert!(matches!(received(), Ok(UpdatesLike::MalformedUpdates)));
+    assert!(matches!(received(), Ok(UpdatesLike::ConnectionClosed)));
 }

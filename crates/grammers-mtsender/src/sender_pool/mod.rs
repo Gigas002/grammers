@@ -22,7 +22,7 @@ use grammers_session::updates::UpdatesLike;
 use grammers_tl_types::{self as tl, Deserializable, enums};
 use tokio::task::AbortHandle;
 use tokio::{
-    sync::{Mutex, mpsc, oneshot},
+    sync::{Mutex, Semaphore, mpsc, oneshot},
     task::JoinSet,
     time::{sleep, timeout},
 };
@@ -283,8 +283,15 @@ impl SenderPool {
     {
         let session = erase(session);
         let (request_tx, request_rx) = mpsc::unbounded_channel();
-        let (updates_tx, updates_rx) =
-            mpsc::channel(connection_params.updates_channel_capacity.get());
+        // One more than what was asked for, which is reserved to notify that the home connection
+        // closed. Losing that one would mean not receiving updates until the next request.
+        let (updates_tx, updates_rx) = mpsc::channel(
+            connection_params
+                .updates_channel_capacity
+                .get()
+                .saturating_add(1)
+                .min(Semaphore::MAX_PERMITS),
+        );
 
         Self {
             runner: SenderPoolRunner {
@@ -670,6 +677,11 @@ async fn run_sender(
     let mut dropped: usize = 0;
     let mut last_update_limit_warn = Instant::now();
     let mut updates_closed = false;
+    let mut closed_permit = if home_sender {
+        updates.clone().try_reserve_owned().ok()
+    } else {
+        None
+    };
 
     loop {
         tokio::select! {
@@ -704,7 +716,10 @@ async fn run_sender(
                     }
                 },
                 Err(err) => {
-                    if home_sender {
+                    if let Some(permit) = closed_permit.take() {
+                        permit.send(UpdatesLike::ConnectionClosed);
+                    } else if home_sender {
+                        // Can only fail if the notice of another connection is there already.
                         let _ = updates.try_send(UpdatesLike::ConnectionClosed);
                     }
                     // The sender only failed the requests it was given.
