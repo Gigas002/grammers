@@ -962,7 +962,7 @@ macro_rules! open_with_version {
 #[cfg(feature = "sqlite-storage")]
 #[test]
 fn sqlite_finishes_interrupted_migrations() {
-    for version in [0, 1] {
+    for version in [0, 1, 2] {
         let result: Result<(), SqliteSessionError> =
             open_with_version!(SqliteSession, set_sqlite_version, version);
         result.unwrap();
@@ -972,7 +972,7 @@ fn sqlite_finishes_interrupted_migrations() {
 #[cfg(feature = "turso-storage")]
 #[test]
 fn turso_finishes_interrupted_migrations() {
-    for version in [0, 1] {
+    for version in [0, 1, 2] {
         let result: Result<(), TursoSessionError> =
             open_with_version!(TursoSession, set_turso_version, version);
         result.unwrap();
@@ -999,4 +999,165 @@ fn turso_rejects_newer_versions() {
         result,
         Err(TursoSessionError::UnsupportedVersion(99))
     ));
+}
+
+/// Runs statements directly on the database, each with up to one blob.
+#[cfg(all(feature = "sqlite-storage", feature = "encrypted-storage"))]
+async fn execute_in_sqlite(path: &std::path::Path, statements: Vec<(String, Option<Vec<u8>>)>) {
+    let conn = rusqlite::Connection::open(path).unwrap();
+    for (sql, blob) in statements {
+        conn.execute(&sql, rusqlite::params_from_iter(blob))
+            .unwrap();
+    }
+}
+
+#[cfg(all(feature = "turso-storage", feature = "encrypted-storage"))]
+async fn execute_in_turso(path: &std::path::Path, statements: Vec<(String, Option<Vec<u8>>)>) {
+    let builder = turso::Builder::new_local(path.to_str().unwrap());
+    let conn = builder.build().await.unwrap().connect().unwrap();
+    for (sql, blob) in statements {
+        let params = blob.map(turso::Value::Blob).into_iter().collect::<Vec<_>>();
+        conn.execute(&sql, params).await.unwrap();
+    }
+}
+
+/// Opens a session that was encrypted when the passphrase was not stretched.
+#[cfg(all(
+    feature = "encrypted-storage",
+    any(feature = "sqlite-storage", feature = "turso-storage")
+))]
+macro_rules! assert_old_encryption_is_replaced {
+    ($session:ident, $error:ident, $execute:ident) => {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                use grammers_crypto::aead::{AeadError, EnvelopeFormat};
+
+                use super::sql_common::{dc_auth_key_aad, peer_hash_aad};
+
+                let tmp = TempDbFile::new(concat!("old-encryption-", stringify!($session)));
+                let auth_key = [0x42; 256];
+                let hash = 0x1122_3344_5566_7788;
+                let dc_option = DcOption {
+                    id: 2,
+                    ipv4: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 443),
+                    ipv6: SocketAddrV6::new(Ipv6Addr::LOCALHOST, 443, 0, 0),
+                    auth_key: Some(auth_key),
+                };
+                let peer = PeerInfo::User {
+                    id: 1,
+                    auth: Some(PeerAuth::from_hash(hash)),
+                    bot: Some(true),
+                    is_self: Some(true),
+                };
+                {
+                    let session = $session::open(&tmp.0).await.unwrap();
+                    session.set_dc_option(&dc_option).await.unwrap();
+                    session.cache_peer(peer.clone()).await.unwrap();
+                }
+                let seal = |aad: &[u8], secret: &[u8]| {
+                    Some(
+                        EnvelopeFormat::GRAMMERS_V1
+                            .seal("passphrase", aad, secret)
+                            .unwrap(),
+                    )
+                };
+                let sealed_auth_key = seal(&dc_auth_key_aad(2), &auth_key);
+                let sealed_hash = seal(&peer_hash_aad(1), &hash.to_le_bytes());
+                $execute(
+                    &tmp.0,
+                    vec![
+                        ("UPDATE dc_option SET auth_key = ?1".into(), sealed_auth_key),
+                        (
+                            "UPDATE peer_info SET hash = NULL, sealed_hash = ?1".into(),
+                            sealed_hash,
+                        ),
+                        ("DROP TABLE encryption".into(), None),
+                        ("PRAGMA user_version = 2".into(), None),
+                    ],
+                )
+                .await;
+
+                for (key, error) in [
+                    ("wrong", AeadError::AeadFailed),
+                    ("", AeadError::MissingKey),
+                ] {
+                    let result = $session::open_encrypted(&tmp.0, key).await;
+                    assert!(matches!(result, Err($error::Crypto(e)) if e == error));
+                }
+                // The second time, it's already converted.
+                for _ in 0..2 {
+                    let session = $session::open_encrypted(&tmp.0, "passphrase")
+                        .await
+                        .unwrap();
+                    assert_eq!(session.dc_option(2).unwrap().as_ref(), Some(&dc_option));
+                    let saved = session.peer(PeerId::self_user()).await.unwrap();
+                    assert_eq!(saved.as_ref(), Some(&peer));
+                    drop(session);
+                    assert_no_raw_bytes_on_disk(&tmp.0, b"GRMSKEY1", "old format");
+                }
+                let bytes = std::fs::read(&tmp.0).unwrap();
+                assert!(bytes.windows(8).any(|window| window == b"GRMSKEY2"));
+
+                // The parameters are not enough for another one, and are saved with every key.
+                let session = $session::open_encrypted(&tmp.0, "passphrase")
+                    .await
+                    .unwrap();
+                session.rotate_encryption_key("new").await.unwrap();
+                drop(session);
+                let result = $session::open_encrypted(&tmp.0, "passphrase").await;
+                assert!(matches!(
+                    result,
+                    Err($error::Crypto(AeadError::AeadFailed))
+                ));
+                let session = $session::open_encrypted(&tmp.0, "new").await.unwrap();
+                assert_eq!(session.dc_option(2).unwrap(), Some(dc_option));
+            })
+    };
+}
+
+#[cfg(all(feature = "sqlite-storage", feature = "encrypted-storage"))]
+#[test]
+fn old_encryption_of_sqlite_is_replaced() {
+    assert_old_encryption_is_replaced!(SqliteSession, SqliteSessionError, execute_in_sqlite);
+}
+
+#[cfg(all(feature = "turso-storage", feature = "encrypted-storage"))]
+#[test]
+fn old_encryption_of_turso_is_replaced() {
+    assert_old_encryption_is_replaced!(TursoSession, TursoSessionError, execute_in_turso);
+}
+
+#[cfg(all(
+    feature = "encrypted-storage",
+    any(feature = "sqlite-storage", feature = "turso-storage")
+))]
+#[test]
+fn encryption_keys_are_outdated_with_other_parameters() {
+    use grammers_crypto::aead::{SecretKey, StretchParams};
+
+    use super::sql_common::{EncryptionKey, seal_auth_key};
+
+    let key = |params| EncryptionKey::new(SecretKey::new("passphrase"), params).unwrap();
+    let generated = EncryptionKey::generate(SecretKey::new("passphrase")).unwrap();
+    assert!(!generated.is_outdated().unwrap());
+    let params = generated.params().unwrap().clone();
+    assert!(
+        key(Some(StretchParams {
+            iterations: 1,
+            ..params
+        }))
+        .is_outdated()
+        .unwrap()
+    );
+
+    // Without parameters, it's only good to read what older versions encrypted.
+    let old = key(None);
+    assert!(old.is_outdated().unwrap());
+    assert!(seal_auth_key(&old, 2, &[0; 256]).is_err());
+
+    let empty = EncryptionKey::generate(SecretKey::empty()).unwrap();
+    assert!(empty.params().is_none() && !empty.is_outdated().unwrap());
 }

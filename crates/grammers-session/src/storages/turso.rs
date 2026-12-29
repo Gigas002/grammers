@@ -13,19 +13,20 @@ use std::path::Path;
 use std::sync::Mutex;
 
 #[cfg(feature = "encrypted-storage")]
-use grammers_crypto::aead::{AeadError, SecretKey};
+use grammers_crypto::aead::{AeadError, SecretKey, StretchParams};
 use tokio::sync::Mutex as AsyncMutex;
 #[cfg(feature = "encrypted-storage")]
 use tracing::warn;
 use turso::{Builder, Connection, Database, Row, Value, params};
 
-use super::sql_common::{
-    FORGET_OTHER_SELF, HAS_V2_MIGRATIONS, PeerSubtype, V1_TABLES, V2_MIGRATIONS, VERSION,
-    decode_peer_info, encode_peer_subtype, restrict_file_permissions,
-};
 #[cfg(feature = "encrypted-storage")]
 use super::sql_common::{
-    OpenAuthKeyError, open_auth_key, open_peer_hash, seal_auth_key, seal_peer_hash,
+    EncryptionKey, OpenAuthKeyError, decode_params, open_auth_key, open_peer_hash, seal_auth_key,
+    seal_peer_hash,
+};
+use super::sql_common::{
+    FORGET_OTHER_SELF, HAS_V2_MIGRATIONS, PeerSubtype, V1_TABLES, V2_MIGRATIONS, V3_TABLE, VERSION,
+    decode_peer_info, encode_peer_subtype, restrict_file_permissions,
 };
 use crate::types::{ChannelState, DcOption, PeerId, PeerInfo, UpdateState, UpdatesState};
 use crate::{BoxFuture, DEFAULT_DC, KNOWN_DC_OPTIONS, Session};
@@ -36,7 +37,7 @@ struct TursoDb {
     #[cfg(feature = "encrypted-storage")]
     is_memory: bool,
     #[cfg(feature = "encrypted-storage")]
-    encryption_key: SecretKey,
+    encryption_key: EncryptionKey,
 }
 
 struct Cache {
@@ -224,6 +225,10 @@ impl TursoDb {
             }
             user_version = 2;
         }
+        if user_version == 2 {
+            self.conn.execute(V3_TABLE, ()).await?;
+            user_version = 3;
+        }
         if user_version == VERSION {
             self.conn
                 .execute(&format!("PRAGMA user_version = {VERSION}"), ())
@@ -244,11 +249,26 @@ impl TursoDb {
     }
 
     #[cfg(feature = "encrypted-storage")]
-    async fn reencrypt_all(
-        &mut self,
-        old_key: &SecretKey,
-        new_key: &SecretKey,
-    ) -> Result<(), TursoSessionError> {
+    async fn load_params(&self) -> Result<Option<StretchParams>, TursoSessionError> {
+        let mut rows = self
+            .conn
+            .query(
+                "SELECT salt, memory_kib, iterations, lanes FROM encryption LIMIT 1",
+                (),
+            )
+            .await?;
+        let Some(row) = rows.next().await? else {
+            return Ok(None);
+        };
+        let salt = col_opt_blob(&row, 0)?.unwrap_or_default();
+        let numbers = [col_i64(&row, 1)?, col_i64(&row, 2)?, col_i64(&row, 3)?];
+        Ok(Some(decode_params(salt, numbers)?))
+    }
+
+    /// Changes the key, and encrypts all with it.
+    #[cfg(feature = "encrypted-storage")]
+    async fn reencrypt_all(&mut self, new_key: EncryptionKey) -> Result<(), TursoSessionError> {
+        let old_key = &self.encryption_key;
         let mut dc_rows = Vec::new();
         {
             let mut rows = self
@@ -262,7 +282,7 @@ impl TursoDb {
                 let dc_id = col_i64(&row, 0)? as i32;
                 if let Some(blob) = col_opt_blob(&row, 1)? {
                     let (raw, _) = open_auth_key(old_key, dc_id, &blob)?;
-                    let resealed = seal_auth_key(new_key, dc_id, &raw)?;
+                    let resealed = seal_auth_key(&new_key, dc_id, &raw)?;
                     dc_rows.push((dc_id, resealed));
                 }
             }
@@ -283,13 +303,28 @@ impl TursoDb {
                 let plain_hash = col_opt_i64(&row, 1)?;
                 let sealed_hash = col_opt_blob(&row, 2)?;
                 let hash = open_peer_hash(old_key, peer_id, plain_hash, sealed_hash.as_deref())?;
-                let (new_plain, new_sealed) = seal_peer_hash(new_key, peer_id, hash)?;
+                let (new_plain, new_sealed) = seal_peer_hash(&new_key, peer_id, hash)?;
                 peer_rows.push((peer_id, new_plain, new_sealed));
             }
         }
 
+        let had_secrets = !dc_rows.is_empty() || !peer_rows.is_empty();
         self.conn.execute("BEGIN IMMEDIATE", ()).await?;
         let result: Result<(), TursoSessionError> = async {
+            self.conn.execute("DELETE FROM encryption", ()).await?;
+            if let Some(params) = new_key.params() {
+                self.conn
+                    .execute(
+                        "INSERT INTO encryption (salt, memory_kib, iterations, lanes) VALUES (?1, ?2, ?3, ?4)",
+                        params![
+                            Value::Blob(params.salt.to_vec()),
+                            i64::from(params.memory_kib),
+                            i64::from(params.iterations),
+                            i64::from(params.lanes),
+                        ],
+                    )
+                    .await?;
+            }
             for (dc_id, blob) in dc_rows {
                 self.conn
                     .execute(
@@ -314,8 +349,10 @@ impl TursoDb {
         match result {
             Ok(()) => {
                 self.conn.execute("COMMIT", ()).await?;
-                self.encryption_key = new_key.clone();
-                self.vacuum_if_file().await;
+                self.encryption_key = new_key;
+                if had_secrets {
+                    self.vacuum_if_file().await;
+                }
                 Ok(())
             }
             Err(err) => {
@@ -451,8 +488,11 @@ impl TursoSession {
     /// Open a connection to the Turso database at `path` using `ChaCha20-Poly1305`
     /// AEAD encryption for stored auth keys and peer access hashes.
     ///
-    /// If `key` is non-empty and the database contains legacy unencrypted rows,
-    /// they are migrated to encrypted form in-place on open.
+    /// The key can be a passphrase, as Argon2id makes it expensive to guess. This takes about a
+    /// tenth of a second and 64 MiB of memory, but several seconds in builds without optimizations.
+    ///
+    /// If `key` is non-empty and the database has unencrypted rows, or was encrypted by an older
+    /// version without Argon2id, they are converted in-place on open.
     #[cfg(feature = "encrypted-storage")]
     pub async fn open_encrypted<P: AsRef<Path>>(
         path: P,
@@ -467,14 +507,14 @@ impl TursoSession {
         &self,
         new_key: impl Into<SecretKey>,
     ) -> Result<(), TursoSessionError> {
-        let new_key = new_key.into();
+        let new_key = EncryptionKey::generate(new_key.into())?;
+        let encrypted = !new_key.is_empty();
         let mut db = self.database.lock().await;
-        let old_key = db.encryption_key.clone();
-        db.reencrypt_all(&old_key, &new_key).await?;
+        db.reencrypt_all(new_key).await?;
         self.cache
             .lock()
             .map_err(|_| TursoSessionError::Poisoned)?
-            .encrypted = !new_key.is_empty();
+            .encrypted = encrypted;
         Ok(())
     }
 
@@ -507,11 +547,16 @@ impl TursoSession {
             _db: db,
             conn,
             is_memory: path == Path::new(":memory:"),
-            encryption_key: encryption_key.clone(),
+            encryption_key: EncryptionKey::new(SecretKey::empty(), None)?,
         };
         #[cfg(not(feature = "encrypted-storage"))]
         let turso_db = TursoDb { _db: db, conn };
         turso_db.init().await?;
+        #[cfg(feature = "encrypted-storage")]
+        if !encryption_key.is_empty() {
+            let params = turso_db.load_params().await?;
+            turso_db.encryption_key = EncryptionKey::new(encryption_key, params)?;
+        }
 
         let home_dc = {
             let mut rows = turso_db
@@ -525,7 +570,7 @@ impl TursoSession {
         };
 
         #[cfg(feature = "encrypted-storage")]
-        let mut needs_encryption_migration = false;
+        let mut needs_encryption_migration = turso_db.encryption_key.is_outdated()?;
 
         let mut dc_options = HashMap::new();
         {
@@ -580,18 +625,22 @@ impl TursoSession {
             }
             drop(rows);
             if needs_encryption_migration {
-                let target_key = turso_db.encryption_key.clone();
-                turso_db.reencrypt_all(&target_key, &target_key).await?;
+                let passphrase = turso_db.encryption_key.passphrase().clone();
+                turso_db
+                    .reencrypt_all(EncryptionKey::generate(passphrase)?)
+                    .await?;
             }
         }
 
+        #[cfg(feature = "encrypted-storage")]
+        let encrypted = !turso_db.encryption_key.is_empty();
         Ok(TursoSession {
             database: AsyncMutex::new(turso_db),
             cache: Mutex::new(Cache {
                 home_dc,
                 dc_options,
                 #[cfg(feature = "encrypted-storage")]
-                encrypted: !encryption_key.is_empty(),
+                encrypted,
             }),
         })
     }

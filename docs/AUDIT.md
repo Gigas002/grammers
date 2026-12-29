@@ -230,9 +230,9 @@ nothing here contacts Telegram.
   they were skipped with a warning. Returning them changes a public type. Done since the audit.
 - **Text in generated Markdown is not escaped.** Unlike with HTML, there's no harm beyond the
   format, and escaping everything makes ordinary messages harder to read.
-- **Encryption keys from passphrases.** Encrypted sessions derive the key with SHA-256, which
+- **Encryption keys from passphrases.** Encrypted sessions derived the key with SHA-256, which
   is fine for random keys and weak for passwords. A slow function is a new dependency and a
-  new format.
+  new format. Done since the audit.
 - **Sounds of notifications.** `NotifySettings` has no place for them. Whether saving the
   settings resets them can't be known without asking Telegram.
 - **Rebuilding Turso databases is experimental in Turso itself.** The alternative is to not
