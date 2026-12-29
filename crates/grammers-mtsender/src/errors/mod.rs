@@ -114,33 +114,26 @@ impl fmt::Display for RpcError {
 
 impl From<tl::types::RpcError> for RpcError {
     fn from(error: tl::types::RpcError) -> Self {
-        // Extract the numeric value in the error, if any
-        if let Some((value, parsed_value)) = error
+        // Extract the numeric value in the error, if any. Only whole words count, because names
+        // such as 2FA_CONFIRM_WAIT_300 have other digits.
+        let mut value = None;
+        let words = error
             .error_message
-            .split(|c: char| !c.is_ascii_digit())
-            .flat_map(|value| {
-                value
-                    .parse::<u32>()
-                    .map(|parsed_value| (value, parsed_value))
+            .split('_')
+            .filter(|word| {
+                let is_value = value.is_none() && word.bytes().all(|b| b.is_ascii_digit());
+                if is_value {
+                    value = word.parse::<u32>().ok();
+                }
+                !is_value || value.is_none()
             })
-            .next()
-        {
-            let mut to_remove = String::with_capacity(1 + value.len());
-            to_remove.push('_');
-            to_remove.push_str(value);
-            Self {
-                code: error.error_code,
-                name: error.error_message.replace(&to_remove, ""),
-                value: Some(parsed_value),
-                caused_by: None,
-            }
-        } else {
-            Self {
-                code: error.error_code,
-                name: error.error_message.clone(),
-                value: None,
-                caused_by: None,
-            }
+            .collect::<Vec<_>>();
+
+        Self {
+            code: error.error_code,
+            name: words.join("_"),
+            value,
+            caused_by: None,
         }
     }
 }
