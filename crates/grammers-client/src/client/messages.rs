@@ -138,6 +138,36 @@ type UnpackedMessages = (
     Vec<tl::enums::Chat>,
 );
 
+/// Uses an uploaded media with the options that the original one had, because they're not part of
+/// what is uploaded.
+fn with_options_of(
+    mut uploaded: tl::enums::InputMedia,
+    original: tl::enums::InputMedia,
+) -> tl::enums::InputMedia {
+    use tl::enums::InputMedia as M;
+
+    match (&mut uploaded, original) {
+        (M::Photo(uploaded), M::UploadedPhoto(original)) => {
+            uploaded.spoiler = original.spoiler;
+        }
+        (M::Photo(uploaded), M::PhotoExternal(original)) => {
+            uploaded.spoiler = original.spoiler;
+        }
+        (M::Document(uploaded), M::UploadedDocument(original)) => {
+            uploaded.spoiler = original.spoiler;
+            uploaded.video_cover = original.video_cover;
+            uploaded.video_timestamp = original.video_timestamp;
+        }
+        (M::Document(uploaded), M::DocumentExternal(original)) => {
+            uploaded.spoiler = original.spoiler;
+            uploaded.video_cover = original.video_cover;
+            uploaded.video_timestamp = original.video_timestamp;
+        }
+        _ => {}
+    }
+    uploaded
+}
+
 /// Flatten a `messages.Messages` response into its messages, users and chats.
 ///
 /// Fails on `NotModified`, which is only returned when a non-zero `hash` was sent.
@@ -735,21 +765,21 @@ impl Client {
         use tl::enums::InputMedia as M;
 
         for (index, media) in medias.iter_mut().enumerate() {
-            match media.media {
+            match media.media.take() {
                 Some(M::Empty) | None => {
                     warn!(index, "skipping empty media in Client::send_album");
-                    media.media = None;
                 }
                 Some(
-                    M::UploadedPhoto(_)
+                    original @ (M::UploadedPhoto(_)
                     | M::PhotoExternal(_)
                     | M::UploadedDocument(_)
-                    | M::DocumentExternal(_),
+                    | M::DocumentExternal(_)),
                 ) => {
                     media.media = self
-                        .upload_media(peer, media.media.take().unwrap())
+                        .upload_media(peer, original.clone())
                         .await?
-                        .and_then(|media| media.to_raw_input_media());
+                        .and_then(|media| media.to_raw_input_media())
+                        .map(|uploaded| with_options_of(uploaded, original));
                     if media.media.is_none() {
                         warn!(
                             index,
@@ -757,7 +787,7 @@ impl Client {
                         );
                     }
                 }
-                _ => {}
+                other => media.media = other,
             }
         }
 

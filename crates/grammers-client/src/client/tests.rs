@@ -9,6 +9,7 @@
 //! Tests of the methods in the files of this module, against a server in the same machine.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use grammers_crypto::dh::modpow_u32;
 use grammers_mtsender::InvocationError;
@@ -17,6 +18,7 @@ use grammers_session::updates::State;
 use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
 
 use crate::client::{PasswordToken, SignInError};
+use crate::media::{InputMedia, InputVideo, Uploaded};
 use crate::message::Message;
 use crate::test_server::{self, OTHER_DC, SELF_ID, message, messages_slice};
 use crate::update::Update;
@@ -638,4 +640,88 @@ async fn resolve_peer_finds_yourself() {
     let peer = PeerId::self_user().to_ambient_ref();
     let peer = client.resolve_peer(peer).await.unwrap();
     assert_eq!(peer.id(), PeerId::user_unchecked(SELF_ID));
+}
+
+#[tokio::test]
+async fn albums_keep_the_options_of_uploaded_media() {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::clone(&sent);
+    let client = test_server::client(move |_, request| {
+        if let Ok(request) = tl::functions::messages::SendMultiMedia::from_boxed_bytes(request) {
+            received.lock().unwrap().extend(request.multi_media);
+            return Ok(tl::enums::Updates::TooLong.to_bytes());
+        }
+        let request = tl::functions::messages::UploadMedia::from_boxed_bytes(request).unwrap();
+        let media: tl::enums::MessageMedia = match request.media {
+            tl::enums::InputMedia::UploadedPhoto(_) => tl::types::MessageMediaPhoto {
+                spoiler: false,
+                live_photo: false,
+                photo: Some(tl::types::PhotoEmpty { id: 1 }.into()),
+                ttl_seconds: None,
+                video: None,
+            }
+            .into(),
+            _ => tl::types::MessageMediaDocument {
+                nopremium: false,
+                spoiler: false,
+                video: false,
+                round: false,
+                voice: false,
+                document: Some(tl::types::DocumentEmpty { id: 1 }.into()),
+                alt_documents: None,
+                video_cover: None,
+                video_timestamp: None,
+                ttl_seconds: None,
+            }
+            .into(),
+        };
+        Ok(media.to_bytes())
+    })
+    .await;
+
+    let file = Uploaded::from_raw(
+        tl::types::InputFile {
+            id: 1,
+            parts: 1,
+            name: "file".to_owned(),
+            md5_checksum: String::new(),
+        }
+        .into(),
+    );
+    let photo = tl::types::InputMediaUploadedPhoto {
+        spoiler: true,
+        live_photo: false,
+        file: file.raw.clone(),
+        stickers: None,
+        ttl_seconds: None,
+        video: None,
+    };
+    let video = InputVideo::new(file)
+        .spoiler(true)
+        .video_cover(Some(tl::enums::InputPhoto::Empty))
+        .video_timestamp(Some(Duration::from_secs(3)));
+    let album = vec![
+        InputMedia::new().media(photo),
+        InputMedia::new().media(video),
+    ];
+    client.send_album(chat(), album).await.unwrap();
+
+    let sent = sent.lock().unwrap();
+    let [
+        tl::enums::InputSingleMedia::Media(photo),
+        tl::enums::InputSingleMedia::Media(video),
+    ] = &sent[..]
+    else {
+        panic!("unexpected album: {sent:?}")
+    };
+    let tl::enums::InputMedia::Photo(photo) = &photo.media else {
+        panic!("not a photo")
+    };
+    assert!(photo.spoiler);
+    let tl::enums::InputMedia::Document(video) = &video.media else {
+        panic!("not a document")
+    };
+    assert!(video.spoiler);
+    assert_eq!(video.video_cover, Some(tl::enums::InputPhoto::Empty));
+    assert_eq!(video.video_timestamp, Some(3));
 }
