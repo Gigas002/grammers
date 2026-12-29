@@ -26,3 +26,13 @@
     2. **Frame-level encryption (`encrypt_data` / `encrypt_header` / `encrypt_packet`)**: `HMAC-SHA512` KDFs (`"tde2e_encrypt_data"`, `"tde2e_encrypt_header"`), `HMAC-SHA256` message IDs, `AES-256-CBC` payload/header encryption (already available in `grammers-crypto` / RustCrypto), per-epoch 32-byte one-time keys wrapped per participant, Ed25519 packet signatures, and `(public_key, channel_id, seqno)` replay windows.
     3. **Two-phase commit-reveal emoji verification**: prevents block creators from grinding verification emojis by combining participant commit/reveal nonces with the latest block hash.
     - Keeping `calls` focused on signaling now avoids pulling experimental crypto or WebRTC/C++ (`tgcalls`) dependencies into `grammers-client`; a future opt-in `grammers-crypto/tde2e` (or dedicated `grammers-e2e` crate using pure-Rust `ed25519-dalek` / `x25519-dalek` + existing `aes`/`sha2`/`hmac`) can plug directly into `GroupCallJoinOptions::{public_key, block}` and `Client::get_group_call_chain_blocks` without breaking `calls` APIs.
+- **2026-12-29 — Files have their own connections, as many as in TDLib**:
+  - `SenderPoolHandle::invoke_for_files` uses connections that are only for downloads or uploads: 2 and 4 by default, as TDLib without Telegram Premium. TDLib has 8 of each with it, which here is an option (`ClientConfiguration`), so that the client doesn't have to know about the account first. Other requests no longer wait for the files, the server doesn't send updates to these connections, and they're closed after 5 minutes without use, like in TDLib.
+  - All the connections to a datacenter share its authorization key, so only one of them generates it while the others wait: each would have its own otherwise, and the account is only signed in with the last one saved.
+  - Measured with 128 MiB from a server in the same process, two runs each ("others" is the median time of a small request during the transfer). They are not measurements of Telegram's servers, whose limits may be different:
+
+    | The server | Download before | Download now | Upload before | Upload now |
+    | ---------- | --------------- | ------------ | ------------- | ---------- |
+    | answers the requests of a connection in order, in 20 ms each | 14.1 s, others 222 ms | 5.7 s, others 42 ms | 13.9 s, others 218 ms | 2.8 s, others 43 ms |
+    | answers all after 50 ms | 3.9 s, others 57-60 ms | 3.8 s, others 51 ms | 3.4 s, others 53 ms | 1.8 s, others 51 ms |
+    | doesn't wait | 0.62 s, others 9.6 ms | 0.34 s, others < 0.1 ms | 0.46 s, others 6.8 ms | 0.20 s, others < 0.1 ms |

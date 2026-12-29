@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::mem;
 
 use grammers_crypto::cdn::{CdnError, CdnFileHash, decrypt_and_verify_cdn_chunk};
-use grammers_mtsender::{AuthenticationError, InvocationError, RsaKey};
+use grammers_mtsender::{AuthenticationError, FileConnection, InvocationError, RsaKey};
 use grammers_tl_types as tl;
 use tokio::io;
 use tracing::warn;
@@ -65,10 +65,12 @@ impl Client {
     async fn invoke_in_cdn<R: tl::RemoteCall>(
         &self,
         dc_id: i32,
+        connection: FileConnection,
         request: &R,
     ) -> Result<R::Return, InvocationError> {
+        let handle = &self.0.handle;
         self.load_cdn_keys(dc_id, false).await?;
-        match self.0.handle.invoke_in_cdn(dc_id, request).await {
+        match handle.invoke_in_cdn(dc_id, connection, request).await {
             Err(InvocationError::Authentication(AuthenticationError::UnknownFingerprints {
                 ..
             })) => self.load_cdn_keys(dc_id, true).await?,
@@ -76,7 +78,7 @@ impl Client {
             Err(InvocationError::Transport(_)) => {}
             result => return result,
         }
-        self.0.handle.invoke_in_cdn(dc_id, request).await
+        handle.invoke_in_cdn(dc_id, connection, request).await
     }
 
     /// Downloads a part of a file, or returns `None` if the CDN doesn't have it anymore. Then, the
@@ -123,7 +125,8 @@ impl Client {
         };
         let mut uploaded = false;
         let mut bytes = loop {
-            match self.invoke_in_cdn(file.redirect.dc_id, &request).await? {
+            let answer = self.invoke_in_cdn(file.redirect.dc_id, file.connection, &request);
+            match answer.await? {
                 tl::enums::upload::CdnFile::File(cdn_file) => break cdn_file.bytes,
                 tl::enums::upload::CdnFile::ReuploadNeeded(_) if uploaded => return Ok(None),
                 tl::enums::upload::CdnFile::ReuploadNeeded(reupload) => {
@@ -177,6 +180,7 @@ impl Client {
 /// A file that is in the CDN.
 pub(super) struct CdnFile {
     redirect: tl::types::upload::FileCdnRedirect,
+    connection: FileConnection,
     /// The ones known so far, in any order.
     hashes: Vec<CdnFileHash>,
     /// The last one downloaded, if it has more than what was needed.
@@ -195,10 +199,12 @@ struct Part {
 impl CdnFile {
     pub(super) fn new(
         mut redirect: tl::types::upload::FileCdnRedirect,
+        connection: FileConnection,
     ) -> Result<Self, InvocationError> {
         let hashes = mem::take(&mut redirect.file_hashes);
         let mut file = Self {
             redirect,
+            connection,
             hashes: Vec::new(),
             part: Part::default(),
         };

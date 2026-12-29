@@ -141,6 +141,13 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
             .and_then(|vec| R::Return::from_bytes(&vec).map_err(|err| err.into()))
     }
 
+    /// Whether nothing is waiting for the server. Nobody waits for the answers to pings.
+    pub(crate) fn is_idle(&self) -> bool {
+        self.requests
+            .iter()
+            .all(|request| request.result.is_closed())
+    }
+
     pub(crate) fn enqueue_body(
         &mut self,
         body: Vec<u8>,

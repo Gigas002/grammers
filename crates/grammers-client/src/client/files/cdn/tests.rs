@@ -357,10 +357,10 @@ async fn incomplete_files_of_the_cdn_are_errors() {
 #[tokio::test]
 async fn media_is_saved_from_the_cdn_in_simultaneous_parts() {
     use crate::client::files::tests::TempPath;
-    use crate::client::files::{BIG_FILE_SIZE, WORKER_COUNT};
+    use crate::client::files::{BIG_FILE_SIZE, MIN_WORKER_COUNT};
 
     let path = TempPath::new("cdn");
-    for (size, workers) in [(1000, 1), (BIG_FILE_SIZE + 1000, WORKER_COUNT)] {
+    for (size, workers) in [(1000, 1), (BIG_FILE_SIZE + 1000, MIN_WORKER_COUNT)] {
         let contents = file_contents(size);
         let (client, requests, _) = TestCdn::new(contents.clone()).start().await;
         let file = TestFile {

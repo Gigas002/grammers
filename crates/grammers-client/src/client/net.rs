@@ -7,8 +7,9 @@
 // except according to those terms.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use grammers_mtsender::{InvocationError, RpcError, SenderPoolFatHandle};
+use grammers_mtsender::{FileConnection, InvocationError, RpcError, SenderPoolFatHandle};
 use grammers_tl_types as tl;
 use tokio::sync::Mutex;
 
@@ -61,6 +62,8 @@ impl Client {
             api_id: sender_pool.api_id,
             handle: sender_pool.thin.clone(),
             auth_copied_to_dcs: Mutex::new(Vec::new()),
+            downloads: AtomicUsize::new(0),
+            uploads: AtomicUsize::new(0),
             #[cfg(feature = "cdn")]
             cdn_dcs_with_keys: Mutex::new(Vec::new()),
             configuration,
@@ -115,6 +118,18 @@ impl Client {
         self.0.handle.invoke_in_dc(dc_id, request).await
     }
 
+    /// The connection for the next download, as they are used in turns.
+    pub(crate) fn next_download_connection(&self) -> FileConnection {
+        let connections = self.0.configuration.download_connections.max(1);
+        FileConnection::Download(self.0.downloads.fetch_add(1, Ordering::Relaxed) % connections)
+    }
+
+    /// The connection for the next upload, or for a part of it.
+    pub(crate) fn next_upload_connection(&self) -> FileConnection {
+        let connections = self.0.configuration.upload_connections.max(1);
+        FileConnection::Upload(self.0.uploads.fetch_add(1, Ordering::Relaxed) % connections)
+    }
+
     /// Invokes a request in the datacenter where a file is, which may not know the account yet.
     ///
     /// If the file turns out to be in a different one, `dc_id` is changed to it, so that the
@@ -122,12 +137,14 @@ impl Client {
     pub(crate) async fn invoke_in_file_dc<R: tl::RemoteCall>(
         &self,
         dc_id: &mut i32,
+        connection: FileConnection,
         request: &R,
     ) -> Result<R::Return, InvocationError> {
         let mut unauthorized = 0;
         let mut migrated = false;
         loop {
-            match self.invoke_in_dc(*dc_id, request).await {
+            let handle = &self.0.handle;
+            match handle.invoke_for_files(*dc_id, connection, request).await {
                 // The second time, the authorization had been copied, but is no longer there.
                 Err(InvocationError::Rpc(err))
                     if err.name == "AUTH_KEY_UNREGISTERED"

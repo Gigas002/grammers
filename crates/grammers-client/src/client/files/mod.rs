@@ -21,7 +21,7 @@ use std::{io::SeekFrom, path::Path};
 #[cfg(feature = "fs")]
 use futures_util::stream;
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
-use grammers_mtsender::InvocationError;
+use grammers_mtsender::{FileConnection, InvocationError};
 use grammers_tl_types as tl;
 use tokio::io::{self, AsyncRead, AsyncReadExt};
 use tokio::sync::Mutex as AsyncMutex;
@@ -43,7 +43,10 @@ pub const MAX_CHUNK_SIZE: i32 = 512 * 1024;
 /// A request to download can't cross a multiple of this size.
 const DOWNLOAD_BLOCK_SIZE: i64 = 1024 * 1024;
 const BIG_FILE_SIZE: usize = 10 * 1024 * 1024;
-const WORKER_COUNT: usize = 4;
+/// How many parts of a large file are transferred at the same time, at least.
+const MIN_WORKER_COUNT: usize = 4;
+/// The server waits less if it has the next request of a connection already.
+const WORKERS_PER_CONNECTION: usize = 2;
 
 /// Shared cancellation token for resumable downloads and uploads (`transfers` feature).
 #[cfg(feature = "transfers")]
@@ -111,6 +114,10 @@ pub(crate) fn is_file_reference_error(name: &str) -> bool {
     name.starts_with("FILE_REFERENCE_") || name == "FILEREF_UPGRADE_NEEDED"
 }
 
+fn worker_count(connections: usize) -> usize {
+    (connections * WORKERS_PER_CONNECTION).max(MIN_WORKER_COUNT)
+}
+
 fn extract_file_bytes(file: tl::enums::upload::File) -> Result<Vec<u8>, InvocationError> {
     match file {
         tl::enums::upload::File::File(f) => Ok(f.bytes),
@@ -128,6 +135,7 @@ pub struct DownloadIter {
     size: Option<usize>,
     variant: DownloadIterVariant,
     dc_id: Option<i32>,
+    connection: FileConnection,
     /// Set after being redirected to the CDN, so that it's only done once.
     #[cfg(feature = "cdn")]
     cdn_file: Option<cdn::CdnFile>,
@@ -351,7 +359,10 @@ impl DownloadIter {
         let mut dc = self
             .dc_id
             .map_or_else(|| self.client.0.session.home_dc_id(), Ok)?;
-        let result = self.client.invoke_in_file_dc(&mut dc, request).await;
+        let result = self
+            .client
+            .invoke_in_file_dc(&mut dc, self.connection, request)
+            .await;
         #[cfg(feature = "transfers")]
         let result = match (result, self.file_ref_refresher.as_ref()) {
             (Err(InvocationError::Rpc(err)), Some(refresher))
@@ -359,7 +370,9 @@ impl DownloadIter {
             {
                 request.location = refresher().await?;
                 self.check_cancel()?;
-                self.client.invoke_in_file_dc(&mut dc, request).await
+                self.client
+                    .invoke_in_file_dc(&mut dc, self.connection, request)
+                    .await
             }
             (result, _) => result,
         };
@@ -388,7 +401,7 @@ impl DownloadIter {
         }
         match self.get_file(request).await? {
             tl::enums::upload::File::CdnRedirect(redirect) if request.cdn_supported => {
-                self.cdn_file = Some(cdn::CdnFile::new(redirect)?);
+                self.cdn_file = Some(cdn::CdnFile::new(redirect, self.connection)?);
             }
             file => return extract_file_bytes(file),
         }
@@ -554,6 +567,7 @@ impl Client {
             size,
             variant,
             dc_id: downloadable.dc_id(),
+            connection: self.next_download_connection(),
             #[cfg(feature = "cdn")]
             cdn_file: None,
             #[cfg(feature = "transfers")]
@@ -692,7 +706,8 @@ impl Client {
     ) -> Result<(), InvocationError> {
         match downloadable.size() {
             Some(size) if size > BIG_FILE_SIZE && downloadable.to_data().is_none() => {
-                let workers = (0..WORKER_COUNT).map(|_| iter_download()).collect();
+                let workers = worker_count(self.0.configuration.download_connections);
+                let workers = (0..workers).map(|_| iter_download()).collect();
                 Client::load_concurrently(path, workers, size).await
             }
             _ => Ok(Client::load(path, &mut iter_download()).await?),
@@ -743,6 +758,20 @@ impl Client {
         }
         file.flush().await?;
         Ok(())
+    }
+
+    async fn upload_part<R: tl::RemoteCall<Return = bool>>(
+        &self,
+        connection: FileConnection,
+        part: &R,
+    ) -> Result<(), io::Error> {
+        let home_dc_id = self.0.session.home_dc_id().map_err(io::Error::other)?;
+        let handle = &self.0.handle;
+        match handle.invoke_for_files(home_dc_id, connection, part).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(io::Error::other("server failed to store uploaded data")),
+            Err(error) => Err(io::Error::other(error)),
+        }
     }
 
     /// Uploads an async stream to Telegram servers.
@@ -804,26 +833,21 @@ impl Client {
         if big_file {
             let parts = Arc::new(parts);
             let mut tasks = FuturesUnordered::new();
-            for _ in 0..WORKER_COUNT {
+            for _ in 0..worker_count(self.0.configuration.upload_connections) {
                 let handle = self.clone();
+                let connection = self.next_upload_connection();
                 let parts = Arc::clone(&parts);
                 let task = async move {
                     while let Some((part, bytes)) = parts.next_part().await? {
-                        let ok = handle
-                            .invoke(&tl::functions::upload::SaveBigFilePart {
-                                file_id,
-                                file_part: part,
-                                file_total_parts: total_parts,
-                                bytes,
-                            })
-                            .await
-                            .map_err(io::Error::other)?;
-
-                        if !ok {
-                            return Err(io::Error::other("server failed to store uploaded data"));
-                        }
+                        let request = tl::functions::upload::SaveBigFilePart {
+                            file_id,
+                            file_part: part,
+                            file_total_parts: total_parts,
+                            bytes,
+                        };
+                        handle.upload_part(connection, &request).await?;
                     }
-                    Ok(())
+                    Ok::<_, io::Error>(())
                 };
                 tasks.push(task);
             }
@@ -841,21 +865,16 @@ impl Client {
                 .into(),
             ))
         } else {
+            let connection = self.next_upload_connection();
             let mut md5 = md5::Context::new();
             while let Some((part, bytes)) = parts.next_part().await? {
                 md5.consume(&bytes);
-                let ok = self
-                    .invoke(&tl::functions::upload::SaveFilePart {
-                        file_id,
-                        file_part: part,
-                        bytes,
-                    })
-                    .await
-                    .map_err(io::Error::other)?;
-
-                if !ok {
-                    return Err(io::Error::other("server failed to store uploaded data"));
-                }
+                let request = tl::functions::upload::SaveFilePart {
+                    file_id,
+                    file_part: part,
+                    bytes,
+                };
+                self.upload_part(connection, &request).await?;
             }
             Ok(Uploaded::from_raw(
                 tl::types::InputFile {
@@ -913,8 +932,9 @@ impl Client {
         if big_file {
             let parts = Arc::new(parts);
             let mut tasks = FuturesUnordered::new();
-            for _ in 0..WORKER_COUNT {
+            for _ in 0..worker_count(self.0.configuration.upload_connections) {
                 let handle = self.clone();
+                let connection = self.next_upload_connection();
                 let parts = Arc::clone(&parts);
                 let cancel = options.cancel.clone();
                 let progress = options.on_progress.clone();
@@ -928,18 +948,13 @@ impl Client {
                             ));
                         }
                         let chunk_len = bytes.len() as u64;
-                        let ok = handle
-                            .invoke(&tl::functions::upload::SaveBigFilePart {
-                                file_id,
-                                file_part: part,
-                                file_total_parts: total_parts,
-                                bytes,
-                            })
-                            .await
-                            .map_err(io::Error::other)?;
-                        if !ok {
-                            return Err(io::Error::other("server failed to store uploaded data"));
-                        }
+                        let request = tl::functions::upload::SaveBigFilePart {
+                            file_id,
+                            file_part: part,
+                            file_total_parts: total_parts,
+                            bytes,
+                        };
+                        handle.upload_part(connection, &request).await?;
                         let done =
                             uploaded_bytes.fetch_add(chunk_len, Ordering::AcqRel) + chunk_len;
                         if let Some(cb) = &progress {
@@ -967,6 +982,7 @@ impl Client {
                 .into(),
             ))
         } else {
+            let connection = self.next_upload_connection();
             let mut md5 = md5::Context::new();
             while let Some((part, bytes)) = parts.next_part().await? {
                 if options
@@ -981,17 +997,12 @@ impl Client {
                 }
                 let chunk_len = bytes.len() as u64;
                 md5.consume(&bytes);
-                let ok = self
-                    .invoke(&tl::functions::upload::SaveFilePart {
-                        file_id,
-                        file_part: part,
-                        bytes,
-                    })
-                    .await
-                    .map_err(io::Error::other)?;
-                if !ok {
-                    return Err(io::Error::other("server failed to store uploaded data"));
-                }
+                let request = tl::functions::upload::SaveFilePart {
+                    file_id,
+                    file_part: part,
+                    bytes,
+                };
+                self.upload_part(connection, &request).await?;
                 let done = uploaded_bytes.fetch_add(chunk_len, Ordering::AcqRel) + chunk_len;
                 if let Some(cb) = &options.on_progress {
                     cb(TransferProgress {

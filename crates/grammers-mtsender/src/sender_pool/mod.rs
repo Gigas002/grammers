@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
 use std::num::NonZeroU32;
 use std::ops::{ControlFlow, Deref};
@@ -23,9 +24,9 @@ use grammers_session::updates::UpdatesLike;
 use grammers_tl_types::{self as tl, Deserializable, enums};
 use tokio::task::AbortHandle;
 use tokio::{
-    sync::{Mutex, Semaphore, mpsc, oneshot},
+    sync::{Mutex, OwnedMutexGuard, Semaphore, mpsc, oneshot},
     task::JoinSet,
-    time::{sleep, timeout},
+    time::{sleep, sleep_until, timeout},
 };
 use tracing::{debug, info, warn};
 
@@ -45,16 +46,40 @@ type InvokeResponse = Vec<u8>;
 
 type EncryptedSender = Sender<Box<dyn transport::Transport + Send>, mtp::Encrypted>;
 
+/// After how long the connections that are only for files are closed, if nothing uses them.
+const FILES_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
 /// Where a connection goes to. A datacenter of the CDN and another one can have the same identifier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Dc {
     id: i32,
     cdn: bool,
 }
 
+/// One of the connections to a datacenter which are only for files.
+///
+/// They are apart from the one for all other requests, so that those don't wait for the files. The
+/// server doesn't send updates to them, and they are closed if they aren't used for 5 minutes.
+///
+/// There can be any amount of them, as every number is another connection. TDLib uses 2 of them to
+/// download and 4 to upload, or 8 of each for the accounts with Telegram Premium.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileConnection {
+    Download(usize),
+    Upload(usize),
+}
+
+/// Which connection to use, unless there's none yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ConnectionKind {
+    dc: Dc,
+    /// If it's only for files.
+    files: Option<FileConnection>,
+}
+
 enum Request {
     Invoke {
-        dc: Dc,
+        kind: ConnectionKind,
         body: Vec<u8>,
         tx: oneshot::Sender<Result<InvokeResponse, InvocationError>>,
     },
@@ -80,7 +105,7 @@ struct Rpc {
 }
 
 struct ConnectionInfo {
-    dc: Dc,
+    kind: ConnectionKind,
     rpc_tx: mpsc::UnboundedSender<Rpc>,
     abort_handle: AbortHandle,
 }
@@ -143,6 +168,9 @@ struct Connector {
     api_id: i32,
     connection_params: ConnectionParams,
     cdn_dcs: CdnDcs,
+    /// Held while generating the authorization key of each datacenter, so that all its connections
+    /// have the same one. The account is only signed in with one of them.
+    key_locks: std::sync::Mutex<HashMap<Dc, Arc<Mutex<()>>>>,
     /// Held while saving datacenter options, as this reads them first and connections are made
     /// at the same time.
     save_lock: Mutex<()>,
@@ -169,7 +197,27 @@ impl SenderPoolHandle {
             .and_then(|body| R::Return::from_bytes(&body).map_err(|e| e.into()))
     }
 
-    /// Like [`Self::invoke_in_dc`], but in a datacenter of Telegram's CDN.
+    /// Like [`Self::invoke_in_dc`], but with one of the connections which are only for files.
+    ///
+    /// They are signed in if the datacenter is, as they have the same authorization key.
+    pub async fn invoke_for_files<R: tl::RemoteCall>(
+        &self,
+        dc_id: i32,
+        connection: FileConnection,
+        request: &R,
+    ) -> Result<R::Return, InvocationError> {
+        let kind = ConnectionKind {
+            dc: Dc {
+                id: dc_id,
+                cdn: false,
+            },
+            files: Some(connection),
+        };
+        let body = self.invoke_with_retries(kind, request.to_bytes()).await?;
+        Ok(R::Return::from_bytes(&body)?)
+    }
+
+    /// Like [`Self::invoke_for_files`], but in a datacenter of Telegram's CDN.
     ///
     /// They only answer to the requests to download files and to generate them again, and only
     /// after [`Self::set_cdn_keys`]. Their addresses are known after connecting to any other
@@ -179,13 +227,17 @@ impl SenderPoolHandle {
     pub async fn invoke_in_cdn<R: tl::RemoteCall>(
         &self,
         dc_id: i32,
+        connection: FileConnection,
         request: &R,
     ) -> Result<R::Return, InvocationError> {
-        let dc = Dc {
-            id: dc_id,
-            cdn: true,
+        let kind = ConnectionKind {
+            dc: Dc {
+                id: dc_id,
+                cdn: true,
+            },
+            files: Some(connection),
         };
-        let body = self.invoke_with_retries(dc, request.to_bytes()).await?;
+        let body = self.invoke_with_retries(kind, request.to_bytes()).await?;
         Ok(R::Return::from_bytes(&body)?)
     }
 
@@ -196,14 +248,15 @@ impl SenderPoolHandle {
         dc_id: i32,
         body: Vec<u8>,
     ) -> Result<InvokeResponse, InvocationError> {
-        let dc = Dc {
-            id: dc_id,
-            cdn: false,
-        };
-        self.raw_invoke(dc, body).await
+        self.raw_invoke(ConnectionKind::for_requests(dc_id), body)
+            .await
     }
 
-    async fn raw_invoke(&self, dc: Dc, body: Vec<u8>) -> Result<InvokeResponse, InvocationError> {
+    async fn raw_invoke(
+        &self,
+        kind: ConnectionKind,
+        body: Vec<u8>,
+    ) -> Result<InvokeResponse, InvocationError> {
         if body.len() > MAX_REQUEST_SIZE {
             return Err(InvocationError::Dropped("request body is too large"));
         }
@@ -215,7 +268,7 @@ impl SenderPoolHandle {
 
         let (tx, rx) = oneshot::channel();
         self.0
-            .send(Request::Invoke { dc, body, tx })
+            .send(Request::Invoke { kind, body, tx })
             .map_err(|_| InvocationError::Dropped("SenderPoolRunner was dropped at send"))?;
         rx.await
             .map_err(|_| InvocationError::Dropped("SenderPoolRunner was dropped during receive"))?
@@ -253,23 +306,20 @@ impl SenderPoolHandle {
         dc_id: i32,
         request_body: Vec<u8>,
     ) -> Result<Vec<u8>, InvocationError> {
-        let dc = Dc {
-            id: dc_id,
-            cdn: false,
-        };
-        self.invoke_with_retries(dc, request_body).await
+        self.invoke_with_retries(ConnectionKind::for_requests(dc_id), request_body)
+            .await
     }
 
     async fn invoke_with_retries(
         &self,
-        dc: Dc,
+        kind: ConnectionKind,
         request_body: Vec<u8>,
     ) -> Result<Vec<u8>, InvocationError> {
         let mut fail_count = NonZeroU32::new(1).unwrap();
         let mut slept_so_far = Duration::default();
 
         loop {
-            match self.raw_invoke(dc, request_body.clone()).await {
+            match self.raw_invoke(kind, request_body.clone()).await {
                 Ok(response) => break Ok(response),
                 Err(e) => {
                     let error_info = format!("{}", e);
@@ -367,6 +417,7 @@ impl SenderPool {
                     api_id,
                     connection_params,
                     cdn_dcs: CdnDcs::default(),
+                    key_locks: Default::default(),
                     save_lock: Mutex::new(()),
                 }),
                 request_rx,
@@ -421,8 +472,8 @@ impl SenderPoolRunner {
 
     async fn process_request(&mut self, request: Request) -> ControlFlow<()> {
         match request {
-            Request::Invoke { dc, mut body, tx } => {
-                if dc.cdn {
+            Request::Invoke { kind, mut body, tx } => {
+                if kind.dc.cdn {
                     let Connector {
                         api_id,
                         connection_params,
@@ -439,7 +490,7 @@ impl SenderPoolRunner {
                 if let Some(connection) = self
                     .connections
                     .iter()
-                    .find(|connection| connection.dc == dc && !connection.rpc_tx.is_closed())
+                    .find(|connection| connection.kind == kind && !connection.rpc_tx.is_closed())
                 {
                     match connection.rpc_tx.send(rpc) {
                         Ok(()) => return ControlFlow::Continue(()),
@@ -447,7 +498,7 @@ impl SenderPoolRunner {
                         Err(mpsc::error::SendError(unsent)) => rpc = unsent,
                     }
                 }
-                self.start_connection(dc, rpc);
+                self.start_connection(kind, rpc);
                 ControlFlow::Continue(())
             }
             Request::CheckRetry {
@@ -475,7 +526,7 @@ impl SenderPoolRunner {
             }
             Request::Disconnect { dc_id } => {
                 self.connections.retain(|connection| {
-                    if connection.dc.id == dc_id {
+                    if connection.kind.dc.id == dc_id {
                         connection.abort_handle.abort();
                         false
                     } else {
@@ -494,9 +545,9 @@ impl SenderPoolRunner {
 
     /// Connecting can take long or never finish, so it's also done in the connection's own task.
     /// Otherwise, a single datacenter could stop the requests to all of them.
-    fn start_connection(&mut self, dc: Dc, rpc: Rpc) {
+    fn start_connection(&mut self, kind: ConnectionKind, rpc: Rpc) {
         let (rpc_tx, rpc_rx) = mpsc::unbounded_channel();
-        let updates_tx = if dc.cdn {
+        let updates_tx = if kind.files.is_some() {
             // They have none to send, so nobody receives them.
             mpsc::channel(1).0
         } else {
@@ -504,51 +555,113 @@ impl SenderPoolRunner {
         };
         let abort_handle = self.connection_pool.spawn(run_connection(
             Arc::clone(&self.connector),
-            dc,
+            kind,
             vec![rpc],
             rpc_rx,
             updates_tx,
         ));
         self.connections.push(ConnectionInfo {
-            dc,
+            kind,
             rpc_tx,
             abort_handle,
         });
     }
 }
 
+impl ConnectionKind {
+    /// The one for everything except files.
+    fn for_requests(dc_id: i32) -> Self {
+        Self {
+            dc: Dc {
+                id: dc_id,
+                cdn: false,
+            },
+            files: None,
+        }
+    }
+}
+
 impl Connector {
-    /// Connects to a datacenter, and returns whether it's the home datacenter too.
-    async fn connect(&self, dc: Dc) -> Result<(EncryptedSender, bool), InvocationError> {
-        let dc_id = dc.id;
+    /// Connects to a datacenter, and returns whether updates from the home datacenter come from it.
+    async fn connect(
+        &self,
+        kind: ConnectionKind,
+    ) -> Result<(EncryptedSender, bool), InvocationError> {
+        let dc = kind.dc;
+        let (dc_option, rsa_keys) = self.dc_option(dc)?;
+        let mut key_guard = None;
+        let (sender, dc_options) = self
+            .connect_sender(kind, &dc_option, &rsa_keys, &mut key_guard)
+            .await?;
+
+        // The guard is held until the key is saved, or others would generate one too.
         if dc.cdn {
-            let (dc_option, rsa_keys) = self
-                .cdn_dcs
-                .get(dc_id, Instant::now())
-                .ok_or(InvocationError::InvalidDc)?;
-            let (sender, _) = self.connect_sender(&dc_option, Some(&rsa_keys)).await?;
             self.cdn_dcs
-                .set_auth_key(dc_id, sender.auth_key(), Instant::now());
+                .set_auth_key(dc.id, sender.auth_key(), Instant::now());
             return Ok((sender, false));
         }
-
-        let dc_option = match self.session.dc_option(dc_id)? {
-            Some(x) => x,
-            None => return Err(InvocationError::InvalidDc),
-        };
-
-        let (sender, dc_options) = self.connect_sender(&dc_option, None).await?;
         self.save_connection(dc_option, sender.auth_key(), &dc_options)
             .await?;
-        Ok((sender, dc_id == self.session.home_dc_id()?))
+        let is_home = kind.files.is_none() && dc.id == self.session.home_dc_id()?;
+        Ok((sender, is_home))
     }
 
-    /// Connects to a datacenter, which is of the CDN if there are keys for it, and returns the
-    /// datacenters in its configuration.
+    /// What's known about a datacenter, and the keys to prove its identity if it's of the CDN.
+    fn dc_option(&self, dc: Dc) -> Result<(DcOption, Arc<[RsaKey]>), InvocationError> {
+        if dc.cdn {
+            self.cdn_dcs.get(dc.id, Instant::now())
+        } else {
+            let dc_option = self.session.dc_option(dc.id)?;
+            dc_option.map(|dc_option| (dc_option, Arc::default()))
+        }
+        .ok_or(InvocationError::InvalidDc)
+    }
+
+    /// Waits until no other connection is generating an authorization key for the datacenter, and
+    /// returns the one that there is then.
+    async fn lock_auth_key(
+        &self,
+        dc: Dc,
+        guard: &mut Option<OwnedMutexGuard<()>>,
+    ) -> Result<Option<[u8; 256]>, InvocationError> {
+        if guard.is_none() {
+            let lock = Arc::clone(self.key_locks.lock().unwrap().entry(dc).or_default());
+            *guard = Some(lock.lock_owned().await);
+        }
+        Ok(self.dc_option(dc)?.0.auth_key)
+    }
+
+    /// The first request of a connection.
+    fn init_connection<Q: tl::RemoteCall>(
+        &self,
+        query: Q,
+    ) -> tl::functions::InvokeWithLayer<tl::functions::InitConnection<Q>> {
+        tl::functions::InvokeWithLayer {
+            layer: tl::LAYER,
+            query: tl::functions::InitConnection {
+                api_id: self.api_id,
+                device_model: self.connection_params.device_model.clone(),
+                system_version: self.connection_params.system_version.clone(),
+                app_version: self.connection_params.app_version.clone(),
+                system_lang_code: self.connection_params.system_lang_code.clone(),
+                lang_pack: "".into(),
+                lang_code: self.connection_params.lang_code.clone(),
+                proxy: None,
+                params: None,
+                query,
+            },
+        }
+    }
+
+    /// Connects to a datacenter, and returns the ones in its configuration.
+    ///
+    /// The guard is set if there wasn't an authorization key that worked.
     async fn connect_sender(
         &self,
+        kind: ConnectionKind,
         dc_option: &DcOption,
-        cdn_keys: Option<&[RsaKey]>,
+        cdn_keys: &[RsaKey],
+        key_guard: &mut Option<OwnedMutexGuard<()>>,
     ) -> Result<(EncryptedSender, Vec<enums::DcOption>), InvocationError> {
         let addresses = address_candidates(
             dc_option,
@@ -570,22 +683,6 @@ impl Connector {
         };
         #[cfg(not(feature = "proxy"))]
         let proxy_candidates: Vec<Option<String>> = vec![None];
-
-        let init_connection = tl::functions::InvokeWithLayer {
-            layer: tl::LAYER,
-            query: tl::functions::InitConnection {
-                api_id: self.api_id,
-                device_model: self.connection_params.device_model.clone(),
-                system_version: self.connection_params.system_version.clone(),
-                app_version: self.connection_params.app_version.clone(),
-                system_lang_code: self.connection_params.system_lang_code.clone(),
-                lang_pack: "".into(),
-                lang_code: self.connection_params.lang_code.clone(),
-                proxy: None,
-                params: None,
-                query: tl::functions::help::GetConfig {},
-            },
-        };
 
         let mut last_io_err: Option<std::io::Error> = None;
         #[allow(unused_variables)]
@@ -619,44 +716,55 @@ impl Connector {
 
                 let connect_with_new_key = async || {
                     let transport = make_transport()?;
-                    let Some(keys) = cdn_keys else {
+                    if !kind.dc.cdn {
                         return connect(transport, addr()).await;
-                    };
+                    }
                     let params = CdnParams {
-                        keys,
+                        keys: cdn_keys,
                         dc_id: dc_option.id,
                         expires_in: cdn::KEY_EXPIRES_IN,
                     };
                     connect_cdn(transport, addr(), params).await
                 };
                 let init = async |sender: &mut EncryptedSender| {
-                    if cdn_keys.is_some() {
+                    if kind.dc.cdn {
                         // They don't answer to the other one. This also tells if the key is known.
                         let ping_id = generate_random_id();
                         sender.invoke(&tl::functions::Ping { ping_id }).await?;
                         return Ok(Vec::new());
                     }
-                    let enums::Config::Config(config) = sender.invoke(&init_connection).await?;
+                    let query = tl::functions::help::GetConfig {};
+                    let enums::Config::Config(config) = if kind.files.is_some() {
+                        let query = tl::functions::InvokeWithoutUpdates { query };
+                        sender.invoke(&self.init_connection(query)).await?
+                    } else {
+                        sender.invoke(&self.init_connection(query)).await?
+                    };
                     Ok(config.dc_options)
                 };
 
                 let attempt = async {
-                    let mut sender = match dc_option.auth_key {
-                        Some(auth_key) => {
-                            connect_with_auth(make_transport()?, addr(), auth_key).await?
+                    let mut unknown_key = None;
+                    let mut auth_key = dc_option.auth_key;
+                    loop {
+                        if auth_key == unknown_key {
+                            // Another connection may have generated it already.
+                            auth_key = self.lock_auth_key(kind.dc, key_guard).await?;
+                            auth_key = auth_key.filter(|_| auth_key != unknown_key);
                         }
-                        None => connect_with_new_key().await?,
-                    };
-                    let dc_options = match init(&mut sender).await {
-                        Err(InvocationError::Transport(transport::Error::BadStatus {
-                            status: 404,
-                        })) => {
-                            sender = connect_with_new_key().await?;
-                            init(&mut sender).await?
+                        let mut sender = match auth_key {
+                            Some(auth_key) => {
+                                connect_with_auth(make_transport()?, addr(), auth_key).await?
+                            }
+                            None => connect_with_new_key().await?,
+                        };
+                        match init(&mut sender).await {
+                            Err(InvocationError::Transport(transport::Error::BadStatus {
+                                status: 404,
+                            })) if auth_key.is_some() => unknown_key = auth_key,
+                            result => return Ok((sender, result?)),
                         }
-                        result => result?,
-                    };
-                    Ok((sender, dc_options))
+                    }
                 };
 
                 let connect_timeout = self.connection_params.connect_timeout;
@@ -781,12 +889,12 @@ impl DroppedUpdates {
 /// Connects to a datacenter and runs the connection until it fails, or until the pool drops it.
 async fn run_connection(
     connector: Arc<Connector>,
-    dc: Dc,
+    kind: ConnectionKind,
     mut queued: Vec<Rpc>,
     mut rpc_rx: mpsc::UnboundedReceiver<Rpc>,
     updates: mpsc::Sender<UpdatesLike>,
 ) {
-    let mut connecting = pin!(connector.connect(dc));
+    let mut connecting = pin!(connector.connect(kind));
     let result = loop {
         tokio::select! {
             result = &mut connecting => break result,
@@ -802,7 +910,8 @@ async fn run_connection(
             for rpc in queued {
                 sender.enqueue_body(rpc.body, rpc.tx);
             }
-            run_sender(sender, rpc_rx, updates, home_sender).await;
+            let idle_timeout = kind.files.map(|_| FILES_IDLE_TIMEOUT);
+            run_sender(sender, rpc_rx, updates, home_sender, idle_timeout).await;
         }
         Err(error) => fail_requests(queued, rpc_rx, error).await,
     }
@@ -828,6 +937,7 @@ async fn run_sender(
     mut rpc_rx: mpsc::UnboundedReceiver<Rpc>,
     updates: mpsc::Sender<UpdatesLike>,
     home_sender: bool,
+    idle_timeout: Option<Duration>,
 ) {
     let mut dropped = DroppedUpdates::default();
     let mut updates_closed = false;
@@ -837,7 +947,17 @@ async fn run_sender(
         None
     };
 
+    let mut last_used = Instant::now();
+    let mut closing = false;
     loop {
+        if !sender.is_idle() {
+            last_used = Instant::now();
+        } else if closing {
+            break;
+        }
+        let idle_until = idle_timeout
+            .filter(|_| !closing)
+            .map(|timeout| last_used + timeout);
         tokio::select! {
             step = sender.step() => match step {
                 Ok(all_new_updates) => {
@@ -877,20 +997,37 @@ async fn run_sender(
                     break;
                 },
             },
-            rpc = rpc_rx.recv() => match rpc {
+            rpc = rpc_rx.recv(), if !closing => match rpc {
                 Some(rpc) => sender.enqueue_body(rpc.body, rpc.tx),
                 None => break,
             },
+            () = sleep_until_some(idle_until) => {
+                // The pool makes another connection for the next request, but it may have sent one
+                // just now.
+                rpc_rx.close();
+                while let Some(rpc) = rpc_rx.recv().await {
+                    sender.enqueue_body(rpc.body, rpc.tx);
+                }
+                closing = true;
+            }
         }
+    }
+}
+
+/// Never finishes if there's nothing to wait for.
+async fn sleep_until_some(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => sleep_until(deadline.into()).await,
+        None => std::future::pending().await,
     }
 }
 
 impl fmt::Debug for Request {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Invoke { dc, body, tx } => f
+            Self::Invoke { kind, body, tx } => f
                 .debug_struct("Invoke")
-                .field("dc", dc)
+                .field("kind", kind)
                 .field(
                     "request",
                     &body[..4]

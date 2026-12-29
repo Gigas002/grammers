@@ -252,7 +252,7 @@ async fn requests_of_a_failed_connection_get_its_error() {
         })
         .collect::<Vec<_>>();
     let (updates_tx, _updates_rx) = mpsc::channel(1);
-    run_sender(sender, rpc_rx, updates_tx, false).await;
+    run_sender(sender, rpc_rx, updates_tx, false, None).await;
 
     for result in results {
         let result = result.await.expect("the request was dropped");
@@ -274,7 +274,7 @@ async fn closed_home_connection_is_notified_with_a_full_channel() {
     updates_tx.try_send(UpdatesLike::MalformedUpdates).unwrap();
 
     let (_rpc_tx, rpc_rx) = mpsc::unbounded_channel();
-    run_sender(closed_sender().await, rpc_rx, updates_tx, true).await;
+    run_sender(closed_sender().await, rpc_rx, updates_tx, true, None).await;
 
     let mut received = || pool.updates.try_recv();
     assert!(matches!(received(), Ok(UpdatesLike::MalformedUpdates)));
@@ -319,7 +319,10 @@ async fn cdn_is_apart_from_a_datacenter_with_the_same_identifier() {
         assert!(read_is_plain(&mut stream).await);
     });
     let request = tl::functions::Ping { ping_id: 1 };
-    let result = pool.handle.invoke_in_cdn(2, &request).await;
+    let result = pool
+        .handle
+        .invoke_in_cdn(2, FileConnection::Download(0), &request)
+        .await;
     assert!(matches!(result, Err(InvocationError::Io(_))), "{result:?}");
     server.await.unwrap();
 }
@@ -329,14 +332,19 @@ async fn cdn_needs_a_known_address_and_a_small_request() {
     let pool = start_pool(session(&[(2, "127.0.0.1:1".parse().unwrap())]));
     pool.set_cdn_keys(2, Vec::new());
     let request = tl::functions::Ping { ping_id: 1 };
-    let result = pool.invoke_in_cdn(2, &request).await;
+    let result = pool
+        .invoke_in_cdn(2, FileConnection::Download(0), &request)
+        .await;
     assert!(
         matches!(result, Err(InvocationError::InvalidDc)),
         "{result:?}"
     );
 
-    let dc = Dc { id: 2, cdn: true };
-    let result = pool.raw_invoke(dc, vec![0; MAX_REQUEST_SIZE]).await;
+    let kind = ConnectionKind {
+        dc: Dc { id: 2, cdn: true },
+        files: Some(FileConnection::Download(0)),
+    };
+    let result = pool.raw_invoke(kind, vec![0; MAX_REQUEST_SIZE]).await;
     assert!(
         matches!(result, Err(InvocationError::Dropped(reason)) if reason.contains("large")),
         "{result:?}"
@@ -396,4 +404,124 @@ fn requests_to_the_cdn_say_nothing_about_the_device() {
     };
     let body = cdn::with_anonymous_header(&query.to_bytes(), 1234, &params);
     assert_eq!(body, request.to_bytes());
+}
+
+/// The answer to a request that the server doesn't accept.
+const FLOOD: [u8; 4] = (-429i32).to_le_bytes();
+
+// Everything waited for the files, as there was one connection to each datacenter.
+#[tokio::test]
+async fn files_have_their_own_connections() {
+    let (listener, address) = listen().await;
+    let pool = start_pool(session(&[(2, address)]));
+    let request = tl::functions::help::GetNearestDc {};
+    let download = |number| pool.invoke_for_files(2, FileConnection::Download(number), &request);
+    let requests = async {
+        let results = tokio::join!(
+            pool.invoke_in_dc(2, &request),
+            download(0),
+            download(1),
+            pool.invoke_for_files(2, FileConnection::Upload(0), &request),
+            // It's the same as before.
+            download(0),
+        );
+        let results = [results.0, results.1, results.2, results.3, results.4];
+        assert!(results.iter().all(Result::is_err), "{results:?}");
+    };
+    let server = async {
+        let mut streams = Vec::new();
+        for _ in 0..4 {
+            streams.push(listener.accept().await.unwrap().0);
+        }
+        for stream in &mut streams {
+            stream.write_all(&FLOOD).await.unwrap();
+        }
+    };
+    tokio::join!(requests, server);
+    // There isn't any other.
+    tokio::select! {
+        biased;
+        _ = listener.accept() => panic!("too many connections"),
+        () = std::future::ready(()) => {}
+    }
+}
+
+// Each one would have a key, but the account is only signed in with one of them.
+#[tokio::test]
+async fn connections_do_not_generate_several_authorization_keys() {
+    let session = session(&[(2, "127.0.0.1:1".parse().unwrap())]);
+    let old_key = session.dc_option(2).unwrap().unwrap().auth_key;
+    let pool = SenderPool::new(Arc::clone(&session), 1);
+    let connector = pool.runner.connector;
+    let dc = Dc { id: 2, cdn: false };
+
+    let mut first = None;
+    assert_eq!(
+        connector.lock_auth_key(dc, &mut first).await.unwrap(),
+        old_key
+    );
+    // It can be asked for again, after failing with another address.
+    assert_eq!(
+        connector.lock_auth_key(dc, &mut first).await.unwrap(),
+        old_key
+    );
+
+    let mut second = None;
+    let mut waiting = pin!(connector.lock_auth_key(dc, &mut second));
+    tokio::select! {
+        biased;
+        _ = &mut waiting => panic!("two keys at the same time"),
+        () = std::future::ready(()) => {}
+    }
+    // Other datacenters don't have to wait.
+    let mut other = None;
+    let cdn = Dc { id: 2, cdn: true };
+    let result = connector.lock_auth_key(cdn, &mut other).await;
+    assert!(matches!(result, Err(InvocationError::InvalidDc)));
+
+    let connected = session.dc_option(2).unwrap().unwrap();
+    connector
+        .save_connection(connected, [0x11; 256], &[])
+        .await
+        .unwrap();
+    drop(first);
+    assert_eq!(waiting.await.unwrap(), Some([0x11; 256]));
+}
+
+/// A sender whose server doesn't answer, and the server's side of the connection.
+async fn open_sender() -> (EncryptedSender, TcpStream) {
+    let (listener, address) = listen().await;
+    let transport: Box<dyn Transport + Send> = Box::new(transport::Full::new());
+    let sender = connect_with_auth(transport, ServerAddr::Tcp { address }, [0x42; 256])
+        .await
+        .unwrap();
+    (sender, listener.accept().await.unwrap().0)
+}
+
+#[tokio::test]
+async fn connections_for_files_are_closed_if_they_are_not_used() {
+    let (sender, _stream) = open_sender().await;
+    let (rpc_tx, rpc_rx) = mpsc::unbounded_channel();
+    let updates_tx = mpsc::channel(1).0;
+    run_sender(sender, rpc_rx, updates_tx, false, Some(Duration::ZERO)).await;
+    assert!(rpc_tx.is_closed());
+
+    // Requests are still answered, even if they arrive at the last moment.
+    let (sender, mut stream) = open_sender().await;
+    let (rpc_tx, rpc_rx) = mpsc::unbounded_channel();
+    let (tx, rx) = oneshot::channel();
+    let body = tl::functions::Ping { ping_id: 1 }.to_bytes();
+    rpc_tx.send(Rpc { body, tx }).unwrap();
+    let updates_tx = mpsc::channel(1).0;
+    let server = async {
+        assert!(!read_is_plain(&mut stream).await);
+        stream.write_all(&FLOOD).await.unwrap();
+    };
+    let run = run_sender(sender, rpc_rx, updates_tx, false, Some(Duration::ZERO));
+    tokio::join!(run, server);
+    let result = rx.await.expect("the request was dropped");
+    assert!(
+        matches!(result, Err(InvocationError::Transport(_))),
+        "{result:?}"
+    );
 }

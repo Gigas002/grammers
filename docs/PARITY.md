@@ -55,7 +55,7 @@ TDLib also does this without being asked, or behind an option:
 
 | TDLib | Here | Milestone |
 | ----- | ---- | --------- |
-| Downloads through 2 connections to each datacenter (8 with Premium), and uploads through 4 or 8 | One connection, with 4 requests at once | 2 |
+| Downloads through 2 connections to each datacenter (8 with Premium), and uploads through 4 or 8 | The same, with `ClientConfiguration::{download_connections, upload_connections}` to have more | Done |
 | Sends messages again after a restart if they weren't sent | The application has to do it | 4 |
 | Temporary keys for connections (`use_pfs`) | Only for the CDN | 16 |
 | Finds addresses of Telegram through DNS over HTTPS and Firebase when the known ones are blocked | Only the known ones, or a proxy | 16 |

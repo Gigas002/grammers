@@ -520,3 +520,22 @@ async fn upload_file_fails_without_a_name() {
     let (client, _) = uploading_client().await;
     assert!(client.upload_file("..").await.is_err());
 }
+
+#[tokio::test]
+async fn transfers_use_all_connections() {
+    let client = test_server::client(|_, _| Err((500, "UNEXPECTED"))).await;
+    let next = || {
+        let download = client.iter_download(&TestFile::default()).connection;
+        (download, client.next_upload_connection())
+    };
+    let connections: Vec<_> = (0..5).map(|_| next()).collect();
+    let expected = [(0, 0), (1, 1), (0, 2), (1, 3), (0, 0)].map(|(download, upload)| {
+        (
+            FileConnection::Download(download),
+            FileConnection::Upload(upload),
+        )
+    });
+    assert_eq!(connections, expected);
+    // There are always several parts at once, as before there were more connections.
+    assert_eq!([0, 1, 2, 4, 8].map(worker_count), [4, 4, 4, 8, 16]);
+}
