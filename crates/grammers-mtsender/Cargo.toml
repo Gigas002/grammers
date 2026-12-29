@@ -14,6 +14,7 @@ default = ["os-info", "locate-locale"]
 os-info = ["dep:os_info"]
 locate-locale = ["dep:locate-locale"]
 proxy = ["dep:tokio-socks", "dep:url", "dep:base64"]
+scheduler = []
 
 [dependencies]
 bytes.workspace = true

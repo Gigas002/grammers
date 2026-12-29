@@ -112,6 +112,8 @@ pub mod update;
 pub(crate) mod utils;
 
 pub use client::{Client, SignInError};
+#[cfg(feature = "scheduler")]
+pub use grammers_mtsender::scheduler;
 pub use grammers_mtsender::{self as sender, InvocationError, SenderPool};
 pub use grammers_session as session;
 pub use grammers_tl_types as tl;

@@ -26,6 +26,8 @@
 mod configuration;
 mod errors;
 mod net;
+#[cfg(feature = "scheduler")]
+pub mod scheduler;
 mod sender;
 mod sender_pool;
 mod updates_receiver;
