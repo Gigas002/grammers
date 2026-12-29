@@ -369,19 +369,20 @@ pub struct PathSize {
 impl PathSize {
     fn data(&self) -> Vec<u8> {
         // Based on https://core.tlgr.org/api/files#vector-thumbnails
-        let lookup = "AACAAAAHAAALMAAAQASTAVAAAZaacaaaahaaalmaaaqastava.az0123456789-,";
+        const LOOKUP: &[u8; 64] =
+            b"AACAAAAHAAALMAAAQASTAVAAAZaacaaaahaaalmaaaqastava.az0123456789-,";
+
         let mut path = String::from("M");
-        for num in &self.bytes {
-            let num = *num;
+        for &num in &self.bytes {
             if num >= 128 + 64 {
-                path.push(lookup.chars().nth((num - 128 - 64) as usize).unwrap());
+                path.push(char::from(LOOKUP[usize::from(num - 128 - 64)]));
             } else {
                 if num >= 128 {
                     path.push(',');
                 } else if num >= 64 {
                     path.push('-');
                 }
-                path.push((num & 63) as char);
+                path.push_str(&(num & 63).to_string());
             }
         }
         path.push('z');

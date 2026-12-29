@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use grammers_tl_types as tl;
 
-use super::{Attribute, Document, InputVideo, Photo, Uploaded};
+use super::{Attribute, Document, Downloadable, InputVideo, Photo, PhotoSize, Uploaded};
 
 #[test]
 fn expired_media_has_no_information() {
@@ -66,4 +66,28 @@ fn very_long_durations_are_shortened() {
         panic!("not a document")
     };
     assert_eq!(video.video_timestamp, Some(i32::MAX));
+}
+
+#[test]
+fn outlines_have_decimal_numbers() {
+    let size = PhotoSize::make_from(
+        &tl::types::PhotoPathSize {
+            r#type: "j".to_owned(),
+            // The commands and separators that numbers may have, and every kind of number.
+            bytes: vec![12, 128 + 63, 64 + 5, 192 + 26, 7, 255],
+        }
+        .into(),
+        &tl::types::Photo {
+            has_stickers: false,
+            id: 1,
+            access_hash: 1,
+            file_reference: vec![],
+            date: 1,
+            sizes: vec![],
+            video_sizes: None,
+            dc_id: 1,
+        },
+    );
+    let svg = String::from_utf8(size.to_data().unwrap()).unwrap();
+    assert!(svg.contains(r#"<path d="M12,63-5a7,z"/>"#), "{svg}");
 }
