@@ -1,3 +1,5 @@
+use grammers_crypto::hex;
+
 use super::*;
 
 #[test]

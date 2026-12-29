@@ -37,14 +37,10 @@
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use grammers_crypto::{AuthKey, check_dh_prime, dh, factorize, hex, rsa};
+use grammers_crypto::{AuthKey, check_dh_prime, dh, factorize, rsa};
 use grammers_tl_types::{self as tl, Cursor, Deserializable, Serializable};
 use sha1::{Digest, Sha1};
 use zeroize::Zeroizing;
-
-// NOTE! Turning this on will leak the key generation process to stdout!
-// Should only be used for debugging purposes and generating test cases.
-const TRACE_AUTH_GEN: bool = false;
 
 /// Current value of dh_prime (in big-endian byte order).
 const CURRENT_DH_PRIME: [u8; 256] = [
@@ -229,15 +225,7 @@ pub fn step1() -> Result<(tl::functions::ReqPqMulti, Step1), Error> {
         buffer
     };
 
-    if TRACE_AUTH_GEN {
-        println!("r {}", hex::to_hex(&random_bytes));
-    }
-
-    let res = do_step1(&random_bytes);
-    if TRACE_AUTH_GEN && let Ok((x, _)) = &res {
-        println!("> {}", hex::to_hex(&x.to_bytes()));
-    }
-    res
+    do_step1(&random_bytes)
 }
 
 // n.b.: the `do_step` functions are pure so that they can be tested.
@@ -252,25 +240,13 @@ pub fn step2(
     data: Step1,
     response: tl::enums::ResPq,
 ) -> Result<(tl::functions::ReqDhParams, Step2), Error> {
-    if TRACE_AUTH_GEN {
-        println!("< {}", hex::to_hex(&response.to_bytes()));
-    }
-
     let random_bytes = {
         let mut buffer = [0; 32 + 224];
         getrandom::fill(&mut buffer).expect("failed to generate secure data for auth key");
         buffer
     };
 
-    if TRACE_AUTH_GEN {
-        println!("r {}", hex::to_hex(&random_bytes));
-    }
-
-    let res = do_step2(data, response, &random_bytes);
-    if TRACE_AUTH_GEN && let Ok((x, _)) = &res {
-        println!("> {}", hex::to_hex(&x.to_bytes()));
-    }
-    res
+    do_step2(data, response, &random_bytes)
 }
 
 fn do_step2(
@@ -380,30 +356,18 @@ pub fn step3(
     data: Step2,
     response: tl::enums::ServerDhParams,
 ) -> Result<(tl::functions::SetClientDhParams, Step3), Error> {
-    if TRACE_AUTH_GEN {
-        println!("< {}", hex::to_hex(&response.to_bytes()));
-    }
-
     let random_bytes = {
         let mut buffer = [0; 256 + 16];
         getrandom::fill(&mut buffer).expect("failed to generate secure data for auth key");
         buffer
     };
 
-    if TRACE_AUTH_GEN {
-        println!("r {}", hex::to_hex(&random_bytes));
-    }
-
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time is before epoch")
         .as_secs() as i32;
 
-    let res = do_step3(data, response, &random_bytes, now);
-    if TRACE_AUTH_GEN && let Ok((x, _)) = &res {
-        println!("> {}", hex::to_hex(&x.to_bytes()));
-    }
-    res
+    do_step3(data, response, &random_bytes, now)
 }
 
 fn do_step3(
@@ -616,10 +580,6 @@ pub fn create_key(
     data: Step3,
     response: tl::enums::SetClientDhParamsAnswer,
 ) -> Result<Finished, Error> {
-    if TRACE_AUTH_GEN {
-        println!("< {}", hex::to_hex(&response.to_bytes()));
-    }
-
     let Step3 {
         nonce,
         server_nonce,
@@ -674,12 +634,6 @@ pub fn create_key(
             .for_each(|((x, a), b)| *x = a ^ b);
         i64::from_le_bytes(buffer)
     };
-
-    if TRACE_AUTH_GEN {
-        println!("a {}", hex::to_hex(&auth_key.to_bytes()));
-        println!("o {time_offset}");
-        println!("s {first_salt}");
-    }
 
     // 1 for DhGenOk
     if dh_gen.nonce_number == 1 {
