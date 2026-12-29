@@ -112,10 +112,10 @@ impl InlineResultIter {
             ..
         }) = self.client.invoke(&self.request).await?;
 
-        if let Some(offset) = next_offset {
-            self.request.offset = offset;
-        } else {
-            self.last_chunk = true;
+        match next_offset {
+            // It would start again with an empty one.
+            Some(offset) if !offset.is_empty() => self.request.offset = offset,
+            _ => self.last_chunk = true,
         }
 
         let client = self.client.clone();

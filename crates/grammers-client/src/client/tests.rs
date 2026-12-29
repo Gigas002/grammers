@@ -772,3 +772,42 @@ async fn messages_can_be_edited_to_be_rich() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn inline_results_end_with_an_empty_offset() {
+    let client = test_server::client(|_, _| {
+        let result = tl::types::BotInlineMediaResult {
+            id: "1".to_owned(),
+            r#type: "article".to_owned(),
+            photo: None,
+            document: None,
+            title: None,
+            description: None,
+            send_message: tl::types::BotInlineMessageText {
+                no_webpage: false,
+                invert_media: false,
+                message: "".to_owned(),
+                entities: None,
+                reply_markup: None,
+            }
+            .into(),
+        };
+        let results: tl::enums::messages::BotResults = tl::types::messages::BotResults {
+            gallery: false,
+            query_id: 1,
+            next_offset: Some(String::new()),
+            switch_pm: None,
+            switch_webview: None,
+            results: vec![result.into()],
+            cache_time: 0,
+            users: vec![],
+        }
+        .into();
+        Ok(results.to_bytes())
+    })
+    .await;
+
+    let mut results = client.inline_query(PeerId::user_unchecked(1).to_ambient_ref(), "");
+    assert_eq!(results.next().await.unwrap().unwrap().id(), "1");
+    assert!(results.next().await.unwrap().is_none());
+}
