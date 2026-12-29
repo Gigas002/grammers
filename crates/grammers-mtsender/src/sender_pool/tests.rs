@@ -267,3 +267,16 @@ async fn closed_home_connection_is_notified_with_a_full_channel() {
     assert!(matches!(received(), Ok(UpdatesLike::MalformedUpdates)));
     assert!(matches!(received(), Ok(UpdatesLike::ConnectionClosed)));
 }
+
+// Nothing was logged in the first 5 minutes of a connection, which is when it's most likely that
+// a program isn't reading updates yet.
+#[test]
+fn first_dropped_update_is_logged() {
+    let start = Instant::now();
+    let mut dropped = DroppedUpdates::default();
+    assert_eq!(dropped.record(start), Some(1));
+    assert_eq!(dropped.record(start), None);
+    assert_eq!(dropped.record(start), None);
+    let later = start + UPDATES_DROPPED_LOG_COOLDOWN;
+    assert_eq!(dropped.record(later), Some(3));
+}

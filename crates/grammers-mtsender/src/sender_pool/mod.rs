@@ -623,6 +623,28 @@ impl Connector {
     }
 }
 
+/// Counts the updates dropped because the channel is full, to not log each one of them.
+#[derive(Default)]
+struct DroppedUpdates {
+    count: usize,
+    last_log: Option<Instant>,
+}
+
+impl DroppedUpdates {
+    /// Counts one more, and returns how many were dropped since the last time if it's time to log.
+    fn record(&mut self, now: Instant) -> Option<usize> {
+        self.count += 1;
+        if self
+            .last_log
+            .is_some_and(|last| now.duration_since(last) < UPDATES_DROPPED_LOG_COOLDOWN)
+        {
+            return None;
+        }
+        self.last_log = Some(now);
+        Some(std::mem::take(&mut self.count))
+    }
+}
+
 /// Connects to a datacenter and runs the connection until it fails, or until the pool drops it.
 async fn run_connection(
     connector: Arc<Connector>,
@@ -674,8 +696,7 @@ async fn run_sender(
     updates: mpsc::Sender<UpdatesLike>,
     home_sender: bool,
 ) {
-    let mut dropped: usize = 0;
-    let mut last_update_limit_warn = Instant::now();
+    let mut dropped = DroppedUpdates::default();
     let mut updates_closed = false;
     let mut closed_permit = if home_sender {
         updates.clone().try_reserve_owned().ok()
@@ -694,16 +715,12 @@ async fn run_sender(
                         if let Err(e) = updates.try_send(new_updates) {
                             match e {
                                 mpsc::error::TrySendError::Full(_) => {
-                                    dropped += 1;
-                                    if last_update_limit_warn.elapsed() >= UPDATES_DROPPED_LOG_COOLDOWN {
+                                    if let Some(dropped_count) = dropped.record(Instant::now()) {
                                         warn!(
                                             capacity = updates.max_capacity(),
-                                            dropped_count = dropped,
-                                            last_time = ?last_update_limit_warn.elapsed(),
+                                            dropped_count,
                                             "updates channel full",
                                         );
-                                        dropped = 0;
-                                        last_update_limit_warn = Instant::now();
                                     }
                                 }
                                 mpsc::error::TrySendError::Closed(_) => {
