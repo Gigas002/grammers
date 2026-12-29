@@ -1,0 +1,69 @@
+// Copyright 2020 - developers of the `grammers` project.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+
+//! Tests of the methods in the files of this module, against a server in the same machine.
+
+use grammers_session::types::{PeerId, PeerRef};
+use grammers_tl_types::{self as tl, Deserializable};
+
+use crate::test_server::{self, message, messages_slice};
+
+const CHAT: i64 = 10;
+
+fn chat() -> PeerRef {
+    PeerId::chat_unchecked(CHAT).to_ambient_ref()
+}
+
+#[tokio::test]
+async fn search_messages_returns_those_sent_in_the_same_second() {
+    let client = test_server::client(|_, request| {
+        let request = tl::functions::messages::Search::from_boxed_bytes(request).unwrap();
+        messages_slice(
+            (1..=250)
+                .rev()
+                .filter(|&id| request.offset_id == 0 || id < request.offset_id)
+                .map(|id| message(id, PeerId::chat_unchecked(CHAT), 1000, "same"))
+                .filter(|_| request.max_date == 0 || 1000 < request.max_date)
+                .take(request.limit as usize)
+                .collect(),
+        )
+    })
+    .await;
+
+    let mut search = client.search_messages(chat());
+    let mut ids = Vec::new();
+    while let Some(message) = search.next().await.unwrap() {
+        ids.push(message.id());
+    }
+    assert_eq!(ids, (1..=250).rev().collect::<Vec<_>>());
+}
+
+#[tokio::test]
+async fn search_all_messages_returns_those_with_low_ids() {
+    let client = test_server::client(|_, request| {
+        let request = tl::functions::messages::SearchGlobal::from_boxed_bytes(request).unwrap();
+        // Every message is from a different chat, so all have the same ID, and are only sorted by
+        // date.
+        messages_slice(
+            (1..=250)
+                .rev()
+                .filter(|&date| request.offset_rate == 0 || date < request.offset_rate)
+                .map(|date| message(1, PeerId::chat_unchecked(date.into()), date, "first"))
+                .take(request.limit as usize)
+                .collect(),
+        )
+    })
+    .await;
+
+    let mut search = client.search_all_messages();
+    let mut dates = Vec::new();
+    while let Some(message) = search.next().await.unwrap() {
+        dates.push(message.date_timestamp());
+    }
+    assert_eq!(dates, (1..=250).rev().collect::<Vec<_>>());
+}

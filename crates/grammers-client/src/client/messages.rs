@@ -216,8 +216,10 @@ impl<R: tl::RemoteCall<Return = tl::enums::messages::Messages>> IterBuffer<R, Me
                 // When iterating newest-to-oldest, the highest fetched message ID is
                 // lower than or equal to the limit, there can't be more messages after
                 // (highest ID - limit), because the absolute lowest message ID is 1.
-                self.last_chunk =
-                    m.messages.is_empty() || (!reverse && m.messages[0].id() <= limit);
+                //
+                // This does not hold if the messages are from many peers.
+                self.last_chunk = m.messages.is_empty()
+                    || (!reverse && peer.is_some() && m.messages[0].id() <= limit);
 
                 self.total = Some(m.count as usize);
 
@@ -473,8 +475,9 @@ impl SearchIter {
         // Don't bother updating offsets if this is the last time stuff has to be fetched.
         if !self.last_chunk && !self.buffer.is_empty() {
             let last = &self.buffer[self.buffer.len() - 1];
+            // The maximum date is exclusive, so using the one of this message would skip those
+            // sent in the same second.
             self.request.offset_id = last.id();
-            self.request.max_date = last.date_timestamp();
         }
 
         Ok(self.pop_item())
@@ -551,7 +554,7 @@ impl GlobalSearchIter {
         // Don't bother updating offsets if this is the last time stuff has to be fetched.
         if !self.last_chunk && !self.buffer.is_empty() {
             let last = &self.buffer[self.buffer.len() - 1];
-            self.request.offset_rate = offset_rate.unwrap_or(0);
+            self.request.offset_rate = offset_rate.unwrap_or_else(|| last.date_timestamp());
             self.request.offset_peer = last
                 .peer_ref()
                 .await?

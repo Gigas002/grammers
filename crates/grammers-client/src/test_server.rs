@@ -236,3 +236,31 @@ fn crc32(data: &[u8]) -> u32 {
         })
     })
 }
+
+/// A message with nothing but the given values.
+pub(crate) fn message(id: i32, peer: PeerId, date: i32, text: &str) -> tl::enums::Message {
+    let mut message = tl::types::Message::CONSTRUCTOR_ID.to_bytes();
+    message.extend([0; 8]); // flags
+    message.extend(id.to_bytes());
+    message.extend(tl::enums::Peer::from(peer).to_bytes());
+    message.extend(date.to_bytes());
+    message.extend(text.to_owned().to_bytes());
+    tl::enums::Message::from_bytes(&message).unwrap()
+}
+
+/// A part of the messages that match a request.
+pub(crate) fn messages_slice(messages: Vec<tl::enums::Message>) -> Answer {
+    let messages: tl::enums::messages::Messages = tl::types::messages::MessagesSlice {
+        inexact: false,
+        count: 1000,
+        next_rate: None,
+        offset_id_offset: None,
+        search_flood: None,
+        messages,
+        topics: vec![],
+        chats: vec![],
+        users: vec![],
+    }
+    .into();
+    Ok(messages.to_bytes())
+}

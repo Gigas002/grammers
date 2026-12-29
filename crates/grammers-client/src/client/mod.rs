@@ -54,6 +54,9 @@ mod transcribe;
 mod translate;
 mod updates;
 
+#[cfg(test)]
+mod tests;
+
 #[cfg(feature = "account-settings")]
 pub use account_settings::{
     AuthorizationInfo, CloudPasswordSettings, CloudPasswordState, GlobalPrivacyConfig,
