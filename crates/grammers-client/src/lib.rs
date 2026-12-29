@@ -105,7 +105,7 @@
 pub mod client;
 pub mod media;
 pub mod message;
-#[cfg(any(feature = "markdown", feature = "html"))]
+#[cfg(any(feature = "entities", feature = "markdown", feature = "html"))]
 pub mod parsers;
 pub mod peer;
 pub mod update;
