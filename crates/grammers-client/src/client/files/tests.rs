@@ -506,3 +506,55 @@ async fn download_resumable_ignores_other_files() {
         assert!(!part_path.0.exists());
     }
 }
+
+/// A client that remembers the contents of the parts it uploads, in order.
+async fn uploading_client() -> (Client, Arc<std::sync::Mutex<Vec<Vec<u8>>>>) {
+    let parts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let uploaded = Arc::clone(&parts);
+    let client = test_server::client(move |_, request| {
+        let request = tl::functions::upload::SaveFilePart::from_boxed_bytes(request).unwrap();
+        let mut uploaded = uploaded.lock().unwrap();
+        assert_eq!(request.file_part as usize, uploaded.len());
+        uploaded.push(request.bytes);
+        Ok(true.to_bytes())
+    })
+    .await;
+    (client, parts)
+}
+
+#[tokio::test]
+async fn upload_stream_reads_exactly_its_size() {
+    let (client, parts) = uploading_client().await;
+    let size = MAX_CHUNK_SIZE as usize + 1000;
+    let contents = file_contents(size + 500);
+
+    let mut stream = contents.as_slice();
+    client
+        .upload_stream(&mut stream, size, "name".to_owned())
+        .await
+        .unwrap();
+
+    assert!(parts.lock().unwrap().concat() == contents[..size]);
+    assert_eq!(stream.len(), 500);
+}
+
+#[tokio::test]
+async fn upload_stream_fails_with_wrong_sizes() {
+    let (client, _) = uploading_client().await;
+    for (size, error) in [
+        (0, io::ErrorKind::InvalidInput),
+        (1001, io::ErrorKind::UnexpectedEof),
+    ] {
+        let result = client
+            .upload_stream(&mut [0; 1000].as_slice(), size, "name".to_owned())
+            .await;
+        assert_eq!(result.unwrap_err().kind(), error, "for {size}");
+    }
+}
+
+#[cfg(feature = "fs")]
+#[tokio::test]
+async fn upload_file_fails_without_a_name() {
+    let (client, _) = uploading_client().await;
+    assert!(client.upload_file("..").await.is_err());
+}

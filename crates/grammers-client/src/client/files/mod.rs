@@ -800,6 +800,7 @@ impl Client {
     /// The stream size may be less or equal to the actual length of the stream, but not more.
     /// If it's less, you may continue to read from the stream after the method returns.
     /// If it's more, the method will fail because it does not have enough data to read.
+    /// It will also fail if it's zero, because Telegram does not support empty files.
     ///
     /// Note that Telegram uses the file name in certain methods, for example, to make sure the
     /// file is an image when trying to use send the file as photo media, so it is important that
@@ -838,7 +839,7 @@ impl Client {
         };
 
         let big_file = size > BIG_FILE_SIZE;
-        let parts = PartStream::new(stream, size);
+        let parts = PartStream::new(stream, size)?;
         let total_parts = parts.total_parts();
 
         if big_file {
@@ -945,7 +946,7 @@ impl Client {
         };
 
         let big_file = size > BIG_FILE_SIZE;
-        let parts = PartStream::new(stream, size);
+        let parts = PartStream::new(stream, size)?;
         let total_parts = parts.total_parts();
         let uploaded_bytes = Arc::new(AtomicU64::new(0));
         let total_u64 = size as u64;
@@ -1066,7 +1067,7 @@ impl Client {
         let name = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| "a".to_owned());
+            .unwrap_or_default();
         self.upload_stream_with_options(&mut file, size, name, options)
             .await
     }
@@ -1103,9 +1104,12 @@ impl Client {
         let size = file.seek(SeekFrom::End(0)).await? as usize;
         file.seek(SeekFrom::Start(0)).await?;
 
-        // File name will only be `None` for `..` path, and directories cannot be uploaded as
-        // files, so it's fine to unwrap.
-        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        // Some paths, such as `..`, don't have a name. They can't be uploaded, but opening them
+        // may still work.
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
 
         self.upload_stream(&mut file, size, name).await
     }
@@ -1118,19 +1122,31 @@ struct PartStreamInner<'a, S: AsyncRead + Unpin> {
 
 struct PartStream<'a, S: AsyncRead + Unpin> {
     inner: AsyncMutex<PartStreamInner<'a, S>>,
+    size: usize,
     total_parts: i32,
 }
 
 impl<'a, S: AsyncRead + Unpin> PartStream<'a, S> {
-    fn new(stream: &'a mut S, size: usize) -> Self {
-        let total_parts = size.div_ceil(MAX_CHUNK_SIZE as usize) as i32;
-        Self {
+    fn new(stream: &'a mut S, size: usize) -> Result<Self, io::Error> {
+        if size == 0 {
+            // Telegram doesn't have empty files, but the error would only come when using it.
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty files can't be uploaded",
+            ));
+        }
+        // Telegram's own limit is much lower, but it depends on the account. This one also catches
+        // directories, which may have a bogus size.
+        let total_parts = i32::try_from(size.div_ceil(MAX_CHUNK_SIZE as usize))
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the file is too large"))?;
+        Ok(Self {
             inner: AsyncMutex::new(PartStreamInner {
                 stream,
                 current_part: 0,
             }),
+            size,
             total_parts,
-        }
+        })
     }
 
     fn total_parts(&self) -> i32 {
@@ -1139,36 +1155,16 @@ impl<'a, S: AsyncRead + Unpin> PartStream<'a, S> {
 
     async fn next_part(&self) -> Result<Option<(i32, Vec<u8>)>, io::Error> {
         let mut lock = self.inner.lock().await;
-        if lock.current_part >= self.total_parts {
+        let part = lock.current_part;
+        if part >= self.total_parts {
             return Ok(None);
         }
-        let mut read = 0;
-        let mut buffer = vec![0; MAX_CHUNK_SIZE as usize];
-
-        while read != buffer.len() {
-            let n = lock.stream.read(&mut buffer[read..]).await?;
-            if n == 0 {
-                if lock.current_part == self.total_parts - 1 {
-                    break;
-                } else {
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "reached EOF before reaching the last file part",
-                    ));
-                }
-            }
-            read += n;
-        }
-
-        let bytes = if read == buffer.len() {
-            buffer
-        } else {
-            buffer[..read].to_vec()
-        };
-
-        let res = Ok(Some((lock.current_part, bytes)));
+        // Not more than the size, as the stream may have other data after the file.
+        let offset = part as usize * MAX_CHUNK_SIZE as usize;
+        let mut bytes = vec![0; (self.size - offset).min(MAX_CHUNK_SIZE as usize)];
+        lock.stream.read_exact(&mut bytes).await?;
         lock.current_part += 1;
-        res
+        Ok(Some((part, bytes)))
     }
 }
 
