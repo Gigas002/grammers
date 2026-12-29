@@ -44,6 +44,18 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - `ConnectionParams::connect_timeout` (30 seconds by default), which also covers the handshake.
 - `grammers-crypto`: `two_factor_auth::generate_a`, for the secret exponent of `calculate_2fa`.
 - `DialogFolder::{title_entities, title_noanimate, has_my_invites}` and `GlobalPrivacyConfig::disallowed_gifts`, so that editing one of them does not reset these.
+- Profiles (new `profile` feature): `Client::{full_user, full_chat, set_name, set_bio, set_username}`, `FullUser` and `FullChat`.
+- Drafts (new `drafts` feature): `Client::{save_draft, delete_draft, drafts, clear_all_drafts}`, `message::Draft` and `Dialog::draft`.
+- Links to messages (new `message-links` feature): `Client::{message_link, message_embed_code}` and `LinkOptions`.
+- Sponsored messages (new `sponsored` feature) in chats, videos and the feed, to view, click, report or hide them.
+- `FileCache` (new `file-cache` feature), a directory where downloaded files are kept, with their size by kind and chat, and limits of size, age and number.
+- `Client::{block, unblock, iter_blocked, block_from_replies}` (`contacts` feature).
+- `Client::{add_to_chat_list, set_pinned, set_pinned_chats, set_marked_as_unread}` (`folders` feature).
+- `Client::iter_thread`, for the messages of a topic, a thread or the comments of a post (`topics` feature).
+- `Client::reactions_for`, with the reactions that you can add to a message and why there are none, and `Client::reaction_lists` (`reactions` feature, which enables `profile`).
+- `Client::{sign_up, new_terms_of_service, accept_terms_of_service}` (`auth-extended` feature).
+- `Client::{set_online, sensitive_content, show_sensitive_content, is_notified_of_new_contacts, notify_of_new_contacts}` (`account-settings` feature).
+- `Client::{delete_history, clear_history}`, also for everyone, and `Client::{mark_as_read_until, mark_thread_as_read, mark_contents_as_read, view_messages, message_views}`.
 
 ### Changed
 
@@ -70,6 +82,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - The ID of photos and documents that have expired is 0, and documents have no name.
 - Parts of files are no longer compressed before uploading them, which took 12 ms for each 512 KiB.
 - Peers are cached in one transaction per response instead of one per peer, and password sign-ins no longer spend 42 ms proving that Telegram's prime is safe.
+- **Breaking**: `SignInError::SignUpRequired` has the terms of service.
 
 ### Fixed
 
@@ -106,6 +119,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - Rich messages are sent when editing, results of inline queries end, bans of many years don't end in the past, and the SVG outlines of stickers are valid.
 - Many panics are now errors, or skip what isn't known: dialogs without information, expired media, sign-ins that need a payment, messages that no longer exist, and unexpected responses.
 - `grammers-tl-parser` no longer panics on comments with non-ASCII characters.
+- Long histories are deleted, unpinned or marked as read completely, instead of only their first part.
+- Sent messages keep their effect, and the quote, task or poll option that they reply to.
 
 ### Removed
 
