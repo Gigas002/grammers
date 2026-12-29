@@ -233,8 +233,8 @@ nothing here contacts Telegram.
 - **Encryption keys from passphrases.** Encrypted sessions derived the key with SHA-256, which
   is fine for random keys and weak for passwords. A slow function is a new dependency and a
   new format. Done since the audit.
-- **Sounds of notifications.** `NotifySettings` has no place for them. Whether saving the
-  settings resets them can't be known without asking Telegram.
+- **Sounds of notifications.** `NotifySettings` had no place for them. Whether saving the
+  settings reset them can't be known without asking Telegram. Done since the audit.
 - **Rebuilding Turso databases is experimental in Turso itself.** The alternative is to not
   offer encryption for them.
 - **Publishing.** There's no workflow for it, releases are manual.

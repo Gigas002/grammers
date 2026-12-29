@@ -72,6 +72,8 @@ fn global_privacy_and_notify_settings_roundtrip() {
         mute_until: Some(i32::MAX),
         stories_muted: Some(true),
         stories_hide_sender: Some(false),
+        sound: Some(NotificationSound::Saved(1)),
+        stories_sound: None,
     };
     let raw_input: tl::enums::InputPeerNotifySettings = notify.into();
     let tl::enums::InputPeerNotifySettings::Settings(s) = raw_input;

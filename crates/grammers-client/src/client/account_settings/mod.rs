@@ -17,6 +17,10 @@ use grammers_tl_types as tl;
 
 use super::Client;
 
+mod sounds;
+
+pub use sounds::NotificationSound;
+
 /// Privacy setting key covering all Layer 238 `InputPrivacyKey` variants.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PrivacyKey {
@@ -223,25 +227,31 @@ impl From<NotifyTarget> for tl::enums::InputNotifyPeer {
 }
 
 /// Notification settings for a peer, forum topic, or global scope.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NotifySettings {
     pub show_previews: Option<bool>,
     pub silent: Option<bool>,
     pub mute_until: Option<i32>,
     pub stories_muted: Option<bool>,
     pub stories_hide_sender: Option<bool>,
+    /// The sound for messages, on the platform where this is running.
+    pub sound: Option<NotificationSound>,
+    /// The sound for stories, on the platform where this is running.
+    pub stories_sound: Option<NotificationSound>,
 }
 
 impl From<tl::enums::PeerNotifySettings> for NotifySettings {
     fn from(raw: tl::enums::PeerNotifySettings) -> Self {
-        match raw {
-            tl::enums::PeerNotifySettings::Settings(s) => Self {
-                show_previews: s.show_previews,
-                silent: s.silent,
-                mute_until: s.mute_until,
-                stories_muted: s.stories_muted,
-                stories_hide_sender: s.stories_hide_sender,
-            },
+        let tl::enums::PeerNotifySettings::Settings(mut s) = raw;
+        let [sound, stories_sound] = sounds::platform_sounds(&mut s);
+        Self {
+            show_previews: s.show_previews,
+            silent: s.silent,
+            mute_until: s.mute_until,
+            stories_muted: s.stories_muted,
+            stories_hide_sender: s.stories_hide_sender,
+            sound,
+            stories_sound,
         }
     }
 }
@@ -252,10 +262,10 @@ impl From<NotifySettings> for tl::enums::InputPeerNotifySettings {
             show_previews: s.show_previews,
             silent: s.silent,
             mute_until: s.mute_until,
-            sound: None,
+            sound: s.sound.map(Into::into),
             stories_muted: s.stories_muted,
             stories_hide_sender: s.stories_hide_sender,
-            stories_sound: None,
+            stories_sound: s.stories_sound.map(Into::into),
         }
         .into()
     }

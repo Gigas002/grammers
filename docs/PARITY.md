@@ -33,7 +33,7 @@ with Telegram's servers.
 | Reactions, polls and checklists | 10 | | 15 | | 25 |
 | Topics | 9 | | 26 | | 35 |
 | Groups and channels | 31 | | 59 | | 90 |
-| Notifications | 3 | | 12 | | 15 |
+| Notifications | 7 | | 8 | | 15 |
 | Files | 6 | | 21 | 5 | 32 |
 | Stickers, emoji and backgrounds | 6 | | 64 | | 70 |
 | Bots | 4 | 1 | 88 | | 93 |
@@ -47,7 +47,7 @@ with Telegram's servers.
 | Network and proxies | 1 | 6 | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **238** | **18** | **851** | **40** | **1147** |
+| **All** | **242** | **18** | **847** | **40** | **1147** |
 
 ## What has no function
 
@@ -268,8 +268,8 @@ TDLib also does this without being asked, or behind an option:
 
 | Functions of TDLib | Status | Here, or what is missing |
 | ------------------ | ------ | ------------------------ |
-| `setChatNotificationSettings`, `getScopeNotificationSettings`, `setScopeNotificationSettings` | Covered | `Client::update_notify_settings`, `Client::get_notify_settings`; the sound comes with 2.6 |
-| `getSavedNotificationSound`, `getSavedNotificationSounds`, `addSavedNotificationSound`, `removeSavedNotificationSound` | Missing → 2 | |
+| `setChatNotificationSettings`, `getScopeNotificationSettings`, `setScopeNotificationSettings` | Covered | `Client::update_notify_settings`, `Client::get_notify_settings` |
+| `getSavedNotificationSound`, `getSavedNotificationSounds`, `addSavedNotificationSound`, `removeSavedNotificationSound` | Covered | `Client::saved_sounds`, `Client::upload_sound`, `Client::save_sound`, `Client::remove_saved_sound` |
 | `getChatNotificationSettingsExceptions`, `setReactionNotificationSettings`, `resetAllNotificationSettings` | Missing → 8 | |
 | `removeNotification`, `removeNotificationGroup` | Missing → 16 | Groups of notifications made from updates |
 | `registerDevice`, `processPushNotification`, `getPushReceiverId` | Missing → 16 | Push notifications |
