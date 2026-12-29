@@ -40,7 +40,8 @@ pub struct CdnFileHash {
 /// Errors produced during CDN chunk decryption or SHA-256 verification.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CdnError {
-    /// Chunk byte offset was negative or not aligned to the 16-byte AES block size.
+    /// Chunk byte offset was negative, not aligned to the 16-byte AES block size, or too large
+    /// for the number of its block to fit in 4 bytes.
     UnalignedOffset(i64),
     /// `encryption_key` length was not 32 bytes.
     InvalidKeyLength(usize),
@@ -68,7 +69,7 @@ impl fmt::Display for CdnError {
             Self::UnalignedOffset(offset) => {
                 write!(
                     f,
-                    "CDN chunk offset {offset} must be non-negative and 16-byte aligned"
+                    "CDN chunk offset {offset} must be non-negative, 16-byte aligned and below 64 GiB"
                 )
             }
             Self::InvalidKeyLength(len) => {
@@ -100,29 +101,28 @@ impl fmt::Display for CdnError {
 
 /// Applies Telegram's CDN AES-256-CTR keystream in-place starting at `file_offset`.
 ///
-/// `file_offset` must be non-negative and divisible by 16 (AES block size).
+/// `file_offset` must be non-negative, divisible by 16 (AES block size), and below 64 GiB.
 pub fn decrypt_cdn_chunk(
     encryption_key: &[u8],
     encryption_iv: &[u8],
     file_offset: i64,
     data: &mut [u8],
 ) -> Result<(), CdnError> {
-    if file_offset < 0 || file_offset % 16 != 0 {
-        return Err(CdnError::UnalignedOffset(file_offset));
-    }
+    let block = u32::try_from(file_offset / 16)
+        .ok()
+        .filter(|_| file_offset >= 0 && file_offset % 16 == 0)
+        .ok_or(CdnError::UnalignedOffset(file_offset))?;
     let key: [u8; CDN_KEY_LEN] = encryption_key
         .try_into()
         .map_err(|_| CdnError::InvalidKeyLength(encryption_key.len()))?;
-    let iv: [u8; CDN_IV_LEN] = encryption_iv
+    let mut iv: [u8; CDN_IV_LEN] = encryption_iv
         .try_into()
         .map_err(|_| CdnError::InvalidIvLength(encryption_iv.len()))?;
 
-    let block_offset = u128::from((file_offset as u64) / 16);
-    let adjusted_iv = u128::from_be_bytes(iv)
-        .wrapping_add(block_offset)
-        .to_be_bytes();
+    // It replaces what was there, as opposed to being added to it.
+    iv[12..].copy_from_slice(&block.to_be_bytes());
 
-    let mut cipher = Ctr128BE::<Aes256>::new(&key.into(), &adjusted_iv.into());
+    let mut cipher = Ctr128BE::<Aes256>::new(&key.into(), &iv.into());
     cipher.apply_keystream(data);
     Ok(())
 }
