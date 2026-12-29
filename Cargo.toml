@@ -6,16 +6,16 @@ resolver = "3"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/Gigas002/grammers"
-version = "0.12.0"
+version = "0.13.0"
 
 [workspace.dependencies]
-grammers-crypto = { path = "crates/grammers-crypto", version = "0.12.0" }
-grammers-mtproto = { path = "crates/grammers-mtproto", version = "0.12.0" }
-grammers-mtsender = { path = "crates/grammers-mtsender", version = "0.12.0", default-features = false }
-grammers-session = { path = "crates/grammers-session", version = "0.12.0", default-features = false }
-grammers-tl-gen = { path = "crates/grammers-tl-gen", version = "0.12.0" }
-grammers-tl-parser = { path = "crates/grammers-tl-parser", version = "2.0.0" }
-grammers-tl-types = { path = "crates/grammers-tl-types", version = "0.12.0", default-features = false }
+grammers-crypto = { path = "crates/grammers-crypto", version = "0.13.0" }
+grammers-mtproto = { path = "crates/grammers-mtproto", version = "0.13.0" }
+grammers-mtsender = { path = "crates/grammers-mtsender", version = "0.13.0", default-features = false }
+grammers-session = { path = "crates/grammers-session", version = "0.13.0", default-features = false }
+grammers-tl-gen = { path = "crates/grammers-tl-gen", version = "0.13.0" }
+grammers-tl-parser = { path = "crates/grammers-tl-parser", version = "2.0.1" }
+grammers-tl-types = { path = "crates/grammers-tl-types", version = "0.13.0", default-features = false }
 
 aes = "0.9"
 base64 = "0.23"
