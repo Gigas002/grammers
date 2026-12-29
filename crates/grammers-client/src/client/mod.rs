@@ -16,6 +16,8 @@ mod auth_extended;
 mod bots;
 #[cfg(feature = "bots-extended")]
 mod bots_extended;
+#[cfg(feature = "calls")]
+mod calls;
 mod chats;
 #[allow(clippy::module_inception)]
 mod client;
@@ -30,6 +32,8 @@ mod inline_bots;
 mod iter_buffer;
 mod messages;
 mod net;
+#[cfg(feature = "passkeys")]
+mod passkeys;
 #[cfg(feature = "peer-admin")]
 mod peer_admin;
 #[cfg(feature = "polls")]
@@ -40,8 +44,14 @@ mod reactions;
 mod scheduling;
 #[cfg(feature = "stickers")]
 mod stickers;
+#[cfg(feature = "stories")]
+mod stories;
 #[cfg(feature = "topics")]
 mod topics;
+#[cfg(feature = "transcribe")]
+mod transcribe;
+#[cfg(feature = "translate")]
+mod translate;
 mod updates;
 
 #[cfg(feature = "account-settings")]
@@ -59,6 +69,12 @@ pub use auth_extended::{
 pub use bots::{InlineResult, InlineResultIter};
 #[cfg(feature = "bots-extended")]
 pub use bots_extended::{BotCallbackAnswerInfo, BotCommandInfo, extract_bot_commands};
+#[cfg(feature = "calls")]
+pub use calls::{
+    ActiveGroupCall, ActivePhoneCall, CallDiscardReason, CallProtocol, GroupCallDetails,
+    GroupCallInfo, GroupCallJoinOptions, GroupCallParticipantEdit, GroupCallParticipantInfo,
+    GroupCallParticipantsPage, GroupCallRef, GroupCallStreamRtmpUrl, PhoneCallRef, PhoneCallState,
+};
 pub use chats::{ParticipantIter, ParticipantPermissions, ProfilePhotoIter};
 pub(crate) use client::ClientInner;
 pub use client::{Client, ClientConfiguration};
@@ -74,6 +90,10 @@ pub use folders::{ChatlistInviteInfo, DialogFolder, ExportedChatlistInfo, SavedD
 pub use inline_bots::{InlineResultKind, InlineSendOptions, classify_inline_result};
 pub use iter_buffer::IterBuffer;
 pub use messages::{GlobalSearchIter, MessageIter, SearchIter};
+#[cfg(feature = "passkeys")]
+pub use passkeys::{
+    PasskeyInfo, PasskeyLoginCredential, PasskeyLoginMigration, PasskeyRegistrationCredential,
+};
 #[cfg(feature = "peer-admin")]
 pub use peer_admin::{AdminLogEventInfo, ChatInviteImporterInfo, ExportedInviteInfo};
 #[cfg(feature = "polls")]
@@ -87,6 +107,16 @@ pub use reactions::{
 pub use scheduling::ScheduleTime;
 #[cfg(feature = "stickers")]
 pub use stickers::{StickerItem, StickerSetContents, StickerSetSelector, StickerSetSummary};
+#[cfg(feature = "stories")]
+pub use stories::{
+    AllStoriesResponse, NewStory, PeerStoriesFeed, StoriesPage, StoriesStealthModeInfo,
+    StoryAlbumInfo, StoryAlbumsResponse, StoryDetails, StoryEdit, StoryEntry, StoryViewerInfo,
+    StoryViewsPage, StoryViewsSummary,
+};
 #[cfg(feature = "topics")]
 pub use topics::{ForumTopicInfo, ForumTopicsPage};
+#[cfg(feature = "transcribe")]
+pub use transcribe::TranscribedAudio;
+#[cfg(feature = "translate")]
+pub use translate::{TranslateOptions, TranslatedText};
 pub use updates::UpdateStream;

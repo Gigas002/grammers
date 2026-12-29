@@ -18,7 +18,7 @@ rules.
 | ----- | ------- |
 | `grammers-tl-parser` | Telegram `.tl` schema parser |
 | `grammers-tl-gen` | Rust code generator for TL definitions |
-| `grammers-tl-types` | Generated Telegram API (Layer 237) and MTProto types & functions |
+| `grammers-tl-types` | Generated Telegram API (Layer 238) and MTProto types & functions |
 | `grammers-crypto` | AES-IGE, obfuscated CTR (`Aes256Enc`), constant-time DH/RSA/2FA SRP (`crypto-bigint` + `crypto-primes` + `zeroize`) |
 | `grammers-mtproto` | Sans-I/O MTProto 2.0 framing, transports (`Abridged`, `Intermediate`, `PaddedIntermediate`, `Full`, `Obfuscated`), handshake state machine |
 | `grammers-session` | `Session` trait, `MemorySession`, `SqliteSession` (`rusqlite`, default), optional `TursoSession` (`turso-storage`), and `MessageBox` update state |

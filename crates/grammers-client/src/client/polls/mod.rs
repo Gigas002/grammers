@@ -6,7 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! Opt-in polls, quizzes, votes, and Layer 237 to-do list wrappers.
+//! Opt-in polls, quizzes, votes, and Layer 238 to-do list wrappers.
 
 #![cfg(feature = "polls")]
 
@@ -144,7 +144,7 @@ pub struct PollVotesPage {
     pub next_offset: Option<String>,
 }
 
-/// Builder for a Layer 237 collaborative to-do list (`InputMediaTodo`).
+/// Builder for a Layer 238 collaborative to-do list (`InputMediaTodo`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewTodoList {
     pub title: String,
