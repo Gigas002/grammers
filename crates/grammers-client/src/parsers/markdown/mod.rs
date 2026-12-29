@@ -36,12 +36,20 @@ pub fn parse_markdown_message(message: &str) -> (String, Vec<tl::enums::MessageE
     let mut lists = Vec::<Option<u64>>::new();
 
     let options = Options::ENABLE_STRIKETHROUGH;
-    Parser::new_ext(message, options).for_each(|event| match event {
+    let events = Parser::new_ext(message, options).into_offset_iter();
+    events.for_each(|(event, range)| match event {
         // text (also scan for `||spoiler||` delimiters outside code blocks)
         Event::Text(string) => {
+            // Texts are split at the characters that are escaped, which are only themselves.
+            let escaped = message[..range.start].ends_with('\\')
+                && string.starts_with(|c: char| c.is_ascii_punctuation());
+            let (literal, string) = string.split_at(usize::from(escaped));
+            text.push_str(literal);
+            offset += telegram_string_len(literal);
+
             if in_code_block || !string.contains("||") {
-                text.push_str(&string);
-                offset += telegram_string_len(&string);
+                text.push_str(string);
+                offset += telegram_string_len(string);
             } else {
                 let mut parts = string.split("||").peekable();
                 while let Some(part) = parts.next() {

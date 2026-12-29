@@ -296,3 +296,10 @@ fn parsed_entities_are_not_longer_than_the_text() {
         .into()]
     );
 }
+
+#[test]
+fn escaped_spoilers_are_text() {
+    let (text, entities) = parse_markdown_message(r"\||a\|| b");
+    assert_eq!(text, "||a|| b");
+    assert_eq!(entities, []);
+}
