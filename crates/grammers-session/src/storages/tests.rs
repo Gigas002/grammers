@@ -48,7 +48,7 @@ impl Drop for TempDbFile {
     }
 }
 
-async fn exercise_session<S: Session>(session: &S, check_self_lookup: bool)
+async fn exercise_session<S: Session>(session: &S)
 where
     S::Error: std::fmt::Debug,
 {
@@ -78,9 +78,7 @@ where
         Some(new_dc_option)
     );
 
-    if check_self_lookup {
-        assert_eq!(session.peer(PeerId::self_user()).await.unwrap(), None);
-    }
+    assert_eq!(session.peer(PeerId::self_user()).await.unwrap(), None);
     assert_eq!(session.peer(PeerId::user_unchecked(1)).await.unwrap(), None);
     let peer = PeerInfo::User {
         id: 1,
@@ -89,15 +87,35 @@ where
         is_self: Some(true),
     };
     session.cache_peer(peer.clone()).await.unwrap();
-    if check_self_lookup {
-        assert_eq!(
-            session.peer(PeerId::self_user()).await.unwrap(),
-            Some(peer.clone())
-        );
-    }
+    assert_eq!(
+        session.peer(PeerId::self_user()).await.unwrap(),
+        Some(peer.clone())
+    );
     assert_eq!(
         session.peer(PeerId::user_unchecked(1)).await.unwrap(),
         Some(peer)
+    );
+
+    // Signing in with a different account.
+    let new_self = PeerInfo::User {
+        id: 2,
+        auth: Some(PeerAuth::from_hash(-2)),
+        bot: Some(false),
+        is_self: Some(true),
+    };
+    session.cache_peer(new_self.clone()).await.unwrap();
+    assert_eq!(
+        session.peer(PeerId::self_user()).await.unwrap(),
+        Some(new_self)
+    );
+    assert_eq!(
+        session.peer(PeerId::user_unchecked(1)).await.unwrap(),
+        Some(PeerInfo::User {
+            id: 1,
+            auth: None,
+            bot: Some(true),
+            is_self: Some(false),
+        })
     );
 
     assert_eq!(
@@ -300,7 +318,7 @@ fn exercise_memory_session() {
         .unwrap()
         .block_on(async {
             let session = MemorySession::default();
-            exercise_session(&session, false).await;
+            exercise_session(&session).await;
         });
 }
 
@@ -313,7 +331,7 @@ fn exercise_sqlite_session_memory() {
         .unwrap()
         .block_on(async {
             let session = SqliteSession::open(":memory:").await.unwrap();
-            exercise_session(&session, true).await;
+            exercise_session(&session).await;
         });
 }
 
@@ -328,7 +346,7 @@ fn exercise_sqlite_session_cold_reopen() {
             let tmp = TempDbFile::new("sqlite");
             {
                 let session = SqliteSession::open(&tmp.0).await.unwrap();
-                exercise_session(&session, true).await;
+                exercise_session(&session).await;
             }
             #[cfg(unix)]
             {
@@ -364,7 +382,7 @@ fn exercise_turso_session_memory() {
         .unwrap()
         .block_on(async {
             let session = TursoSession::open(":memory:").await.unwrap();
-            exercise_session(&session, true).await;
+            exercise_session(&session).await;
         });
 }
 
@@ -379,7 +397,7 @@ fn exercise_turso_session_cold_reopen() {
             let tmp = TempDbFile::new("turso");
             {
                 let session = TursoSession::open(&tmp.0).await.unwrap();
-                exercise_session(&session, true).await;
+                exercise_session(&session).await;
             }
             #[cfg(unix)]
             {

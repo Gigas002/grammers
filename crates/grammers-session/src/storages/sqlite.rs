@@ -16,13 +16,13 @@ use std::sync::Mutex;
 use grammers_crypto::aead::{AeadError, SecretKey};
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::sql_common::{
+    FORGET_OTHER_SELF, PeerSubtype, V1_TABLES, V2_MIGRATIONS, VERSION, decode_peer_info,
+    encode_peer_subtype, restrict_file_permissions,
+};
 #[cfg(feature = "encrypted-storage")]
 use super::sql_common::{
     OpenAuthKeyError, open_auth_key, open_peer_hash, seal_auth_key, seal_peer_hash,
-};
-use super::sql_common::{
-    PeerSubtype, V1_TABLES, V2_MIGRATIONS, VERSION, decode_peer_info, encode_peer_subtype,
-    restrict_file_permissions,
 };
 use crate::types::{ChannelState, DcOption, PeerId, PeerInfo, UpdateState, UpdatesState};
 use crate::{BoxFuture, DEFAULT_DC, KNOWN_DC_OPTIONS, Session};
@@ -326,6 +326,11 @@ impl Database {
         let peer_id = peer.id().bot_api_dialog_id_unchecked();
         let hash = peer.auth().map(|a| a.hash());
         let subtype = encode_peer_subtype(&peer);
+        if peer.is_self() {
+            self.conn
+                .prepare_cached(FORGET_OTHER_SELF)?
+                .execute(params![PeerSubtype::UserSelf as i64, peer_id])?;
+        }
         #[cfg(feature = "encrypted-storage")]
         {
             let (plain_hash, sealed_hash) = seal_peer_hash(&self.encryption_key, peer_id, hash)?;

@@ -348,6 +348,17 @@ impl PeerInfo {
         }
     }
 
+    /// Returns `true` if this is known to be the logged-in user.
+    pub(crate) fn is_self(&self) -> bool {
+        matches!(
+            self,
+            PeerInfo::User {
+                is_self: Some(true),
+                ..
+            }
+        )
+    }
+
     /// Updates self with any new information contained in the other info.
     ///
     /// This is equivalent to performing an "or-assign" operation on all the fields.

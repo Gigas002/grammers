@@ -45,6 +45,11 @@ pub(crate) const V1_TABLES: &[&str] = &[
 
 pub(crate) const V2_MIGRATIONS: &[&str] = &["ALTER TABLE peer_info ADD COLUMN sealed_hash BLOB"];
 
+/// Given [`PeerSubtype::UserSelf`] and the ID of the logged-in user, makes sure there's no other.
+/// There may be if the session was previously used with a different account.
+pub(crate) const FORGET_OTHER_SELF: &str =
+    "UPDATE peer_info SET subtype = subtype & ~?1 WHERE subtype & ?1 AND peer_id != ?2";
+
 #[repr(u8)]
 pub(crate) enum PeerSubtype {
     UserSelf = 1,

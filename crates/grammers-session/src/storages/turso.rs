@@ -17,13 +17,13 @@ use grammers_crypto::aead::{AeadError, SecretKey};
 use tokio::sync::Mutex as AsyncMutex;
 use turso::{Builder, Connection, Database, Row, Value, params};
 
+use super::sql_common::{
+    FORGET_OTHER_SELF, PeerSubtype, V1_TABLES, V2_MIGRATIONS, VERSION, decode_peer_info,
+    encode_peer_subtype, restrict_file_permissions,
+};
 #[cfg(feature = "encrypted-storage")]
 use super::sql_common::{
     OpenAuthKeyError, open_auth_key, open_peer_hash, seal_auth_key, seal_peer_hash,
-};
-use super::sql_common::{
-    PeerSubtype, V1_TABLES, V2_MIGRATIONS, VERSION, decode_peer_info, encode_peer_subtype,
-    restrict_file_permissions,
 };
 use crate::types::{ChannelState, DcOption, PeerId, PeerInfo, UpdateState, UpdatesState};
 use crate::{BoxFuture, DEFAULT_DC, KNOWN_DC_OPTIONS, Session};
@@ -381,6 +381,14 @@ impl TursoDb {
         let peer_id = peer.id().bot_api_dialog_id_unchecked();
         let hash = peer.auth().map(|a| a.hash());
         let subtype = encode_peer_subtype(&peer).map_or(Value::Null, Value::Integer);
+        if peer.is_self() {
+            self.conn
+                .execute(
+                    FORGET_OTHER_SELF,
+                    params![PeerSubtype::UserSelf as i64, peer_id],
+                )
+                .await?;
+        }
         #[cfg(feature = "encrypted-storage")]
         {
             let (plain_hash, sealed_hash) = seal_peer_hash(&self.encryption_key, peer_id, hash)?;
