@@ -148,7 +148,7 @@ fn input_reply_to(reply_to_msg_id: i32) -> tl::enums::InputReplyTo {
 /// Flatten a `messages.Messages` response into its messages, users and chats.
 ///
 /// Panics on `NotModified`, which is only returned when a non-zero `hash` was sent.
-fn unpack_messages(
+pub(crate) fn unpack_messages(
     res: tl::enums::messages::Messages,
 ) -> (
     Vec<tl::enums::Message>,
