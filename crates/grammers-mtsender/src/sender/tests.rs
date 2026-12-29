@@ -59,3 +59,21 @@ async fn unexpected_answers_fail_the_request() {
         "{result:?}"
     );
 }
+
+// Pings were sent and nobody looked for the answers, so requests made after the network was lost
+// waited until the system gave up on the connection.
+#[tokio::test]
+async fn unanswered_ping_fails_the_connection() {
+    let (mut sender, _listener) = silent_sender().await;
+
+    assert!(sender.on_ping_timeout().is_ok());
+    // The start of a packet, which counts as an answer.
+    assert!(sender.on_net_read(1).unwrap().is_empty());
+    assert!(sender.on_ping_timeout().is_ok());
+
+    let error = sender.on_ping_timeout().unwrap_err();
+    assert!(
+        matches!(&error, ReadError::Io(e) if e.kind() == io::ErrorKind::TimedOut),
+        "{error:?}"
+    );
+}

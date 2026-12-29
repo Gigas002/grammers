@@ -66,6 +66,8 @@ pub struct Sender<T: Transport, M: mtp::Mtp> {
     state: connection::State<T, M>,
     requests: Vec<Request>,
     next_ping: Instant,
+    /// Whether nothing was received since the last ping was sent.
+    ping_unanswered: bool,
 }
 
 struct Request {
@@ -108,6 +110,7 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
             state: connection::State::new(transport, mtp),
             requests: vec![],
             next_ping: Instant::now() + PING_DELAY,
+            ping_unanswered: false,
         })
     }
 
@@ -200,8 +203,7 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
                 })
             }
             _ = sleep => {
-                self.on_ping_timeout();
-                Ok(Vec::new())
+                self.on_ping_timeout().map(|()| Vec::new())
             }
         };
 
@@ -253,6 +255,7 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     /// This won't cause `ReadError::Io`, but yet another enum would be overkill.
     fn on_net_read(&mut self, n: usize) -> Result<Vec<UpdatesLike>, ReadError> {
         self.state.handle_net_read(n)?;
+        self.ping_unanswered = false;
 
         // TODO the buffer might have multiple transport packets, what should happen with the
         // updates successfully read if subsequent packets fail to be deserialized properly?
@@ -279,7 +282,17 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
     }
 
     /// Handle a ping timeout, meaning we need to enqueue a new ping request.
-    fn on_ping_timeout(&mut self) {
+    ///
+    /// Fails if the previous ping was not answered. A connection can stop working without any
+    /// error (for example, after changing networks), and the system may take 15 minutes to notice.
+    fn on_ping_timeout(&mut self) -> Result<(), ReadError> {
+        if self.ping_unanswered {
+            return Err(ReadError::Io(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the server stopped answering",
+            )));
+        }
+
         let ping_id = generate_random_id();
         debug!("enqueueing keepalive ping {}", ping_id);
         let (tx, _rx) = oneshot::channel();
@@ -292,6 +305,8 @@ impl<T: Transport, M: mtp::Mtp> Sender<T, M> {
             tx,
         );
         self.next_ping = Instant::now() + PING_DELAY;
+        self.ping_unanswered = true;
+        Ok(())
     }
 
     /// Handle errors that occurred while performing I/O.
@@ -561,6 +576,7 @@ pub async fn generate_auth_key<T: Transport>(
         state: sender.state.into_encrypted(auth),
         requests: sender.requests,
         next_ping: Instant::now() + PING_DELAY,
+        ping_unanswered: false,
     })
 }
 
