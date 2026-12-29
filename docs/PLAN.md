@@ -287,7 +287,7 @@ A step here is a group of rows of [PARITY.md](PARITY.md), which is split into co
 starts. Each method has a test for its request and for reading an answer. The number of functions
 is in parentheses, and includes those that are partly there.
 
-**6. Messages** (89)
+**6. Messages** (76)
 
 - [ ] 6.1 Reading: views, read marks up to a message, who read it and when, threads
 - [ ] 6.2 Drafts, sending as, effects, checks of facts, deleting by date
@@ -300,7 +300,7 @@ is in parentheses, and includes those that are partly there.
 - [ ] 6.9 What can be done with a message, and entities found in a text, without asking Telegram
 - [ ] 6.10 Importing history
 
-**7. Groups and channels** (86)
+**7. Groups and channels** (83)
 
 - [ ] 7.1 Full information of users, groups and channels
 - [ ] 7.2 Photo, colors, timer, protected content, place
@@ -311,7 +311,7 @@ is in parentheses, and includes those that are partly there.
 - [ ] 7.7 Similar chats, checks of usernames, and lists of own channels
 - [ ] 7.8 Spam reports, and suggested posts
 
-**8. Account, profile and contacts** (73)
+**8. Account, profile and contacts** (63)
 
 - [ ] 8.1 Name, biography, photo, username, birthday, colors, status and music
 - [ ] 8.2 Password: setting it without raw types, email, recovery and reset
@@ -320,7 +320,7 @@ is in parentheses, and includes those that are partly there.
 - [ ] 8.5 The rest of contacts: by number, close friends, notes, suggested photos
 - [ ] 8.6 Timers, sensitive content, and exceptions of notifications
 
-**9. Files, stickers and emoji** (71)
+**9. Files, stickers and emoji** (67)
 
 - [ ] 9.1 Identifiers of files as text, compatible with those of bots
 - [ ] 9.2 List of downloads that continues after a restart (needs `store`)
@@ -363,7 +363,7 @@ is in parentheses, and includes those that are partly there.
 - [ ] 13.5 Messages that only one person sees, and welcome messages
 - [ ] 13.6 Widgets
 
-**14. Gifts, Stars, Premium and statistics** (137)
+**14. Gifts, Stars, Premium and statistics** (125)
 
 - [ ] 14.1 Stars: balance, transactions, subscriptions, paid messages, media and reactions
 - [ ] 14.2 Gifts: list, sending, upgrading, transferring, selling
@@ -435,3 +435,16 @@ With real accounts, only the user can try it: tests never contact Telegram.
 - [x] 2.10 proxies that imitate TLS (`0c6314a`, `c68692c`), and changing the proxies while connected
   (`b70b499`), which TDLib could do too.
 - [x] 2.11 `find_quote` (`fbdd12c`).
+- [x] 2a.1 profiles (`3a76601`).
+- [x] 2a.2 blocked people (`b5de23b`).
+- [x] 2a.3 archive, pinned and unread chats (`f938e3e`).
+- [x] 2a.4 drafts (`edd5c95`).
+- [x] 2a.5 messages of topics and threads (`fb96e97`).
+- [x] 2a.6 links to messages (`5aa53dc`).
+- [x] 2a.7 reactions that can be added (`8dfa191`).
+- [x] 2a.8 histories (`ed16051`): also what's in a message, such as a voice note, as seen.
+- [x] 2a.9 signing up (`8098ff7`), breaking.
+- [x] 2a.10 options kept by Telegram (`a77915b`).
+- [x] 2a.11 sponsored messages (`f62ee2d`): also in videos and in the feed, which are
+  the same requests.
+- [x] 2a.12 downloaded files (`1e13856`).
