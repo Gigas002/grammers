@@ -365,3 +365,41 @@ fn extreme_server_times_do_not_overflow() {
     mtproto.correct_time_offset(1 << 63);
     mtproto.get_new_msg_id();
 }
+
+// Compressing a 512 KiB part took 12 ms and made it larger, on every upload.
+#[test]
+fn file_parts_are_not_compressed() {
+    let push = |request: &[u8]| {
+        let mut buffer = DequeBuffer::with_capacity(0, 0);
+        let mut mtproto = Encrypted::build().finish(auth_key());
+        mtproto.push(&mut buffer, request).unwrap();
+        buffer.len() - manual_tl::Message::SIZE_OVERHEAD
+    };
+
+    let part = tl::functions::upload::SaveBigFilePart {
+        file_id: 1,
+        file_part: 0,
+        file_total_parts: 1,
+        bytes: vec![0; 4096],
+    }
+    .to_bytes();
+    assert_eq!(push(&part), part.len());
+
+    let message = tl::functions::messages::SetTyping {
+        peer: tl::enums::InputPeer::PeerSelf,
+        top_msg_id: None,
+        action: tl::types::SendMessageTextDraftAction {
+            can_stop: false,
+            keep_on_stop: false,
+            random_id: 1,
+            text: tl::types::TextWithEntities {
+                text: "a".repeat(4096),
+                entities: Vec::new(),
+            }
+            .into(),
+        }
+        .into(),
+    }
+    .to_bytes();
+    assert!(push(&message) < message.len() / 2);
+}

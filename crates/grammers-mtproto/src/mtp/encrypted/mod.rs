@@ -56,6 +56,12 @@ static UPDATE_IDS: [u32; 9] = [
     tl::types::messages::ChatInviteJoinResultOk::CONSTRUCTOR_ID,
 ];
 
+/// Requests with parts of files, which are most likely compressed already.
+static UNCOMPRESSED_IDS: [u32; 2] = [
+    tl::functions::upload::SaveFilePart::CONSTRUCTOR_ID,
+    tl::functions::upload::SaveBigFilePart::CONSTRUCTOR_ID,
+];
+
 /// A builder to configure [`Mtp`] instances.
 ///
 /// Use the [`Encrypted::build`] method to create builder instances.
@@ -1345,6 +1351,7 @@ impl Mtp for Encrypted {
         let compressed;
         if let Some(threshold) = self.compression_threshold
             && request.len() >= threshold
+            && !u32::from_bytes(request).is_ok_and(|id| UNCOMPRESSED_IDS.contains(&id))
         {
             compressed = manual_tl::GzipPacked::new(request).to_bytes();
             if compressed.len() < request.len() {
