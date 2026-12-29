@@ -39,6 +39,8 @@ pub use errors::{InvocationError, ReadError, RpcError};
 pub use net::ServerAddr;
 #[cfg(feature = "proxy")]
 pub use net::mtproxy::{is_mtproxy_url, transport_for_proxy};
+#[cfg(feature = "proxy")]
+pub use net::proxy::{ProxyConfig, ProxyPool, ping_proxy};
 pub use sender::{Sender, connect, connect_with_auth, generate_auth_key};
 pub use sender_pool::{SenderPool, SenderPoolFatHandle, SenderPoolHandle, SenderPoolRunner};
 pub use updates_receiver::UpdatesReceiver;
