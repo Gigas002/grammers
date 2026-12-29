@@ -710,6 +710,12 @@ impl MessageBoxes {
         self.seq = state.seq;
         self.set_pts(Key::Common, state.pts);
         self.set_pts(Key::Secondary, state.qts);
+
+        // The difference has the updates of both, even if only one of them had a gap. All of them
+        // must be applied, and not be ignored as already handled because of the new state.
+        self.try_begin_get_diff(Key::Common);
+        self.try_begin_get_diff(Key::Secondary);
+
         let mk_state = |message_box| State {
             date: state.date,
             seq: state.seq,
@@ -833,16 +839,6 @@ impl MessageBoxes {
             topics: _,
         } = adaptor::adapt_channel_difference(difference);
 
-        if r#final {
-            debug!(
-                "handling channel {} difference; no longer getting diff",
-                channel_id
-            );
-            self.try_end_get_diff(key);
-        } else {
-            debug!("handling channel {} difference", channel_id);
-        }
-
         self.set_pts(key, pts);
         let us = UpdatesLike::Updates(tl::enums::Updates::Updates(tl::types::Updates {
             updates,
@@ -854,6 +850,18 @@ impl MessageBoxes {
         let (mut result_updates, users, chats) = self
             .process_updates(us)
             .expect("gap is detected while applying channel difference");
+
+        // Only once the updates are processed. All of them have a `pts` that is not newer than the
+        // one of the difference, so otherwise they would be ignored as already handled.
+        if r#final {
+            debug!(
+                "handling channel {} difference; no longer getting diff",
+                channel_id
+            );
+            self.try_end_get_diff(key);
+        } else {
+            debug!("handling channel {} difference", channel_id);
+        }
 
         result_updates.extend(new_messages.into_iter().map(|message| {
             (

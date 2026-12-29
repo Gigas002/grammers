@@ -825,3 +825,75 @@ fn test_cold_restart_and_multi_hour_offline_gap_recovery_across_channels() {
             .any(|c| c.id == 700 && c.pts == 250)
     );
 }
+
+fn bot_stopped(qts: i32) -> tl::enums::Update {
+    tl::enums::Update::BotStopped(tl::types::UpdateBotStopped {
+        user_id: 1,
+        date: 0,
+        stopped: true,
+        qts,
+    })
+}
+
+#[test]
+fn test_channel_difference_returns_other_updates() {
+    for r#final in [false, true] {
+        reset_time();
+        let mut message_boxes = MessageBoxes::new();
+        message_boxes.try_set_channel_state(12, 34);
+        message_boxes.try_begin_get_diff(super::Key::Channel(12));
+
+        let (updates, _, _) = message_boxes.apply_channel_difference(
+            tl::types::updates::ChannelDifference {
+                r#final,
+                pts: 36,
+                timeout: None,
+                new_messages: vec![],
+                other_updates: vec![channel_update(12, 35), channel_update(12, 36)],
+                chats: vec![],
+                users: vec![],
+                topics: None,
+            }
+            .into(),
+        );
+
+        let updates = updates.into_iter().map(|(u, _)| u).collect::<Vec<_>>();
+        assert_eq!(updates, [channel_update(12, 35), channel_update(12, 36)]);
+        assert_eq!(message_boxes.get_channel_difference().is_none(), r#final);
+
+        // Now that they're applied, receiving them again has to be ignored.
+        if r#final {
+            let repeated = message_boxes.process_updates(channel_updates(12, 0, 0, 36));
+            assert_eq!(repeated, Ok((vec![], vec![], vec![])));
+        }
+    }
+}
+
+#[test]
+fn test_account_difference_returns_updates_of_both_boxes() {
+    for gap in [super::Key::Common, super::Key::Secondary] {
+        reset_time();
+        let mut message_boxes = MessageBoxes::new();
+        message_boxes.set_state(state(1, 1, 10, 20));
+        message_boxes.try_begin_get_diff(gap);
+
+        let (updates, _, _) = message_boxes.apply_difference(
+            tl::types::updates::Difference {
+                new_messages: vec![],
+                new_encrypted_messages: vec![],
+                other_updates: vec![update(11), bot_stopped(21)],
+                chats: vec![],
+                users: vec![],
+                topics: None,
+                state: state(2, 2, 11, 21).into(),
+            }
+            .into(),
+        );
+
+        let updates = updates.into_iter().map(|(u, _)| u).collect::<Vec<_>>();
+        assert_eq!(updates.len(), 2, "gap in {gap:?}: {updates:?}");
+        assert!(updates.contains(&update(11)));
+        assert!(updates.contains(&bot_stopped(21)));
+        assert_eq!(message_boxes.get_difference(), None);
+    }
+}
