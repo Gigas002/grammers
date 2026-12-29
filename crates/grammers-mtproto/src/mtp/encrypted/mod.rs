@@ -6,6 +6,7 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use std::collections::BTreeSet;
 use std::mem;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -35,6 +36,12 @@ const SALT_USE_DELAY: i32 = 60;
 /// Telegram uses at most a packed object inside of a container. Without a limit, a small packet
 /// with thousands of levels overflows the stack.
 const MAX_NESTING: usize = 8;
+
+/// How many identifiers of received messages to remember, to recognise repeated ones.
+const MAX_RECEIVED_IDS: usize = 1000;
+
+/// How many bytes of padding a received message may have.
+const VALID_PADDING: std::ops::RangeInclusive<usize> = 12..=1024;
 
 static UPDATE_IDS: [u32; 9] = [
     tl::types::UpdateShortMessage::CONSTRUCTOR_ID,
@@ -98,6 +105,9 @@ pub struct Encrypted {
     /// [Content-related Message]: https://core.telegram.org/mtproto/description#content-related-message
     pending_ack: Vec<i64>,
 
+    /// Identifiers of the last messages received in this session, to ignore repeated ones.
+    received_msg_ids: BTreeSet<i64>,
+
     /// If present, the threshold in bytes at which a message will be
     /// considered large enough to attempt compressing it. Otherwise,
     /// outgoing messages will never be compressed.
@@ -149,6 +159,7 @@ impl Builder {
             sequence: 0,
             last_msg_id: 0,
             pending_ack: vec![],
+            received_msg_ids: BTreeSet::new(),
             compression_threshold: self.compression_threshold,
             deserialization: Vec::new(),
             msg_count: 0,
@@ -308,6 +319,27 @@ impl Encrypted {
         }
 
         self.msg_count = 0;
+    }
+
+    /// Remembers a received message, and returns `false` if it had been received before.
+    ///
+    /// Fails if the message is so old that there is no way to know.
+    fn remember_received(&mut self, msg_id: i64) -> Result<bool, DeserializeError> {
+        if self.received_msg_ids.contains(&msg_id) {
+            return Ok(false);
+        }
+        if self.received_msg_ids.len() == MAX_RECEIVED_IDS {
+            if self
+                .received_msg_ids
+                .first()
+                .is_some_and(|&oldest| msg_id < oldest)
+            {
+                return Err(DeserializeError::BadMessageId { got: msg_id });
+            }
+            self.received_msg_ids.pop_first();
+        }
+        self.received_msg_ids.insert(msg_id);
+        Ok(true)
     }
 
     /// Process a message which is inside of `depth` containers or packed objects.
@@ -1348,6 +1380,7 @@ impl Mtp for Encrypted {
 
         let plaintext = decrypt_data_v2(payload, &self.auth_key)?;
 
+        let plaintext_len = plaintext.len();
         let mut buffer = Cursor::from_slice(plaintext);
 
         let _salt = i64::deserialize(&mut buffer)?;
@@ -1359,7 +1392,29 @@ impl Mtp for Encrypted {
             });
         }
 
-        self.process_message(manual_tl::Message::deserialize(&mut buffer)?, 0)?;
+        let message = manual_tl::Message::deserialize(&mut buffer)?;
+
+        // The checks needed besides the session, so that nobody in between can alter the padding
+        // or send again a message which was already processed:
+        // https://core.telegram.org/mtproto/security_guidelines#mtproto-encrypted-messages
+        let padding = plaintext_len - buffer.pos();
+        if !VALID_PADDING.contains(&padding) {
+            return Err(DeserializeError::BadPadding { got: padding });
+        }
+        // Only messages from the server have odd identifiers.
+        if message.msg_id % 2 == 0 {
+            return Err(DeserializeError::BadMessageId {
+                got: message.msg_id,
+            });
+        }
+        if !self.remember_received(message.msg_id)? {
+            info!(msg_id = message.msg_id, "ignoring repeated message");
+            // The server may be repeating it because it didn't get the acknowledgment.
+            self.pending_ack.push(message.msg_id);
+            return Ok(Vec::new());
+        }
+
+        self.process_message(message, 0)?;
 
         // For simplicity, and to avoid passing too much stuff around (RPC results, updates),
         // the processing result is stored in self. After processing is done, that temporary

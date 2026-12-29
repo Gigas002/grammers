@@ -129,6 +129,9 @@ pub enum DeserializeError {
     /// The server's message ID did not match our expectations.
     BadMessageId { got: i64 },
 
+    /// The server's message was not followed by 12 to 1024 bytes of padding.
+    BadPadding { got: usize },
+
     /// The server's message length was not strictly positive.
     NegativeMessageLength { got: i32 },
 
@@ -167,6 +170,9 @@ impl fmt::Display for DeserializeError {
                 write!(f, "bad server session id (got {got}, expected {expected})")
             }
             Self::BadMessageId { got } => write!(f, "bad server message id (got {got})"),
+            Self::BadPadding { got } => {
+                write!(f, "bad server message padding (got {got} bytes)")
+            }
             Self::NegativeMessageLength { got } => {
                 write!(f, "bad server message length (got {got})")
             }
