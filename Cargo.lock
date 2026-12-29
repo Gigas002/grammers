@@ -914,6 +914,7 @@ dependencies = [
  "mime_guess",
  "pin-project-lite",
  "pulldown-cmark",
+ "sha1",
  "tokio",
  "tracing",
  "tracing-subscriber",

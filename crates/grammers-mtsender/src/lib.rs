@@ -36,7 +36,7 @@ pub use configuration::{
     AutoSleep, ConnectionParams, NoRetries, RetryContext, RetryPolicy, UpdatesConfiguration,
 };
 pub use errors::{InvocationError, ReadError, RpcError};
-pub use grammers_mtproto::authentication::RsaKey;
+pub use grammers_mtproto::authentication::{Error as AuthenticationError, RsaKey};
 pub use net::ServerAddr;
 #[cfg(feature = "proxy")]
 pub use net::mtproxy::{is_mtproxy_url, transport_for_proxy};

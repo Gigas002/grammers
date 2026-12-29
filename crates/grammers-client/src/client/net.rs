@@ -61,6 +61,8 @@ impl Client {
             api_id: sender_pool.api_id,
             handle: sender_pool.thin.clone(),
             auth_copied_to_dcs: Mutex::new(Vec::new()),
+            #[cfg(feature = "cdn")]
+            cdn_dcs_with_keys: Mutex::new(Vec::new()),
             configuration,
         }))
     }

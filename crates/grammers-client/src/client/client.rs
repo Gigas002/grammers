@@ -17,6 +17,8 @@ pub(crate) struct ClientInner {
     pub(crate) handle: SenderPoolHandle,
     pub(crate) configuration: ClientConfiguration,
     pub(crate) auth_copied_to_dcs: tokio::sync::Mutex<Vec<i32>>,
+    #[cfg(feature = "cdn")]
+    pub(crate) cdn_dcs_with_keys: tokio::sync::Mutex<Vec<i32>>,
 }
 
 /// Wrapper around [`SenderPool`] to facilitate interaction with Telegram's API.

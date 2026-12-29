@@ -21,7 +21,7 @@ use crate::client::{PasswordToken, SignInError};
 use crate::media::{InputMedia, InputVideo, Uploaded};
 use crate::message::{InputMessage, InputRichMessage, Message};
 use crate::peer::{Role, User};
-use crate::test_server::{self, HOME_DC, OTHER_DC, SELF_ID, message, messages_slice};
+use crate::test_server::{self, DH_PRIME, HOME_DC, OTHER_DC, SELF_ID, message, messages_slice};
 use crate::update::Update;
 
 const CHAT: i64 = 10;
@@ -416,20 +416,7 @@ async fn dialogs_only_set_the_update_state_of_new_channels() {
 async fn check_password_does_not_reuse_parameters() {
     use tl::enums::PasswordKdfAlgo;
 
-    // The one in https://core.telegram.org/api/srp, with a generator that is always valid.
-    const PRIME: &str = "\
-        c71caeb9c6b1c9048e6c522f70f13f73980d40238e3e21c14934d037563d930f\
-        48198a0aa7c14058229493d22530f4dbfa336f6e0ac925139543aed44cce7c37\
-        20fd51f69458705ac68cd4fe6b6b13abdc9746512969328454f18faf8c595f64\
-        2477fe96bb2a941d5bcd1d4ac8cc49880708fa9b378e3c4f3a9060bee67cf9a4\
-        a4a695811051907e162753b56b0f6b410dba74d8a84b2a14b3144e0ef1284754\
-        fd17ed950d5965b4b9dd46582db1178d169c6bc465b0d6ff9ca3928fef5b9ae4\
-        e418fc15e83ebea0f87fa9ff5eed70050ded2849f47bf959d956850ce929851f\
-        0d8115f635b105ee2e4e15d04b2454bf6f4fadf034b10403119cd8e3b92fcc5b";
-    let p = (0..PRIME.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&PRIME[i..i + 2], 16).unwrap())
-        .collect::<Vec<_>>();
+    let p = grammers_crypto::hex::from_hex(DH_PRIME);
     let prime = p.clone().try_into().unwrap();
     let password = move |srp_id: i64, g_b: Vec<u8>| tl::types::account::Password {
         has_recovery: false,
@@ -440,7 +427,7 @@ async fn check_password_does_not_reuse_parameters() {
                 salt1: vec![1],
                 salt2: vec![2],
                 p: p.clone(),
-                g: 4,
+                g: 4, // always valid
             }
             .into(),
         ),

@@ -118,7 +118,7 @@
 //! - `stories`: Enables Telegram Stories reading, reacting, publishing, editing, stealth mode, viewer lists, and albums (`stories.*`).
 //! - `proxy`: Enables `grammers-mtsender/proxy` feature.
 //! - `scheduler`: Enables `grammers-mtsender/scheduler` priority request scheduler.
-//! - `cdn`: Enables MTProto S6 CDN file download decryption and SHA-256 verification.
+//! - `cdn`: Enables file downloads from Telegram's CDN, with their decryption and verification.
 //! - `transfers`: Enables resumable `.part` downloads, progress/cancel hooks, and `FILE_REFERENCE_EXPIRED` refresh.
 //! - `desktop-updates`: Enables typed desktop state-sync update decoding.
 //! - `parse_invite_link`: Enables invite url parsing.

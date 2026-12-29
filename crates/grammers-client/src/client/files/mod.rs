@@ -178,12 +178,12 @@ impl DownloadIter {
         self
     }
 
-    /// Enables or disables SHA-256 verified CDN downloads (`upload.File::CdnRedirect`).
-    /// Requires the opt-in `cdn` Cargo feature. Defaults to `false`.
+    /// Enables or disables downloads from Telegram's CDN, which has the popular files of large
+    /// public channels. Requires the opt-in `cdn` Cargo feature. Defaults to `false`.
     ///
-    /// The servers of the CDN have their own RSA keys ([`Client::fetch_cdn_config`]), which can't
-    /// be used to connect to them yet. Until then, the files that Telegram redirects to the CDN
-    /// fail to download unless there's already an authorization key for it in the session.
+    /// Its servers are run by third parties, so the files are encrypted and their hashes verified,
+    /// but they can still see the address that the connection comes from. They aren't told who the
+    /// user is.
     #[cfg(feature = "cdn")]
     pub fn cdn_supported(mut self, enabled: bool) -> Self {
         if let DownloadIterVariant::Request(request) = &mut self.variant {

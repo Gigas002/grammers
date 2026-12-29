@@ -126,7 +126,7 @@ async fn download_iter_supports_byte_ranges_progress_cancel_and_max_bytes() {
 }
 
 #[derive(Default)]
-struct TestFile {
+pub(super) struct TestFile {
     size: Option<usize>,
     dc_id: Option<i32>,
 }
@@ -154,7 +154,7 @@ impl Downloadable for TestFile {
 }
 
 /// Every four bytes of the file are different.
-fn file_contents(size: usize) -> Vec<u8> {
+pub(super) fn file_contents(size: usize) -> Vec<u8> {
     (0..size as u32 / 4).flat_map(u32::to_le_bytes).collect()
 }
 

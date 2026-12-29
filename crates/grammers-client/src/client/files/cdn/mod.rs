@@ -8,9 +8,12 @@
 
 //! Downloads from Telegram's CDN. Its servers are not trusted, so all they send is verified.
 
-use grammers_mtsender::InvocationError;
+use std::collections::HashMap;
+
+use grammers_mtsender::{AuthenticationError, InvocationError, RsaKey};
 use grammers_tl_types as tl;
 use tokio::io;
+use tracing::warn;
 
 use crate::Client;
 
@@ -26,6 +29,54 @@ impl Client {
         Ok(cfg)
     }
 
+    /// Gives the RSA keys of the CDN to the sender pool. It's only done once, unless they're not
+    /// valid anymore and it has to be done `again`.
+    async fn load_cdn_keys(&self, dc_id: i32, again: bool) -> Result<(), InvocationError> {
+        let mut dcs_with_keys = self.0.cdn_dcs_with_keys.lock().await;
+        if !again && dcs_with_keys.contains(&dc_id) {
+            return Ok(());
+        }
+
+        let mut keys = HashMap::<_, Vec<_>>::new();
+        for tl::enums::CdnPublicKey::Key(key) in self.fetch_cdn_config().await?.public_keys {
+            match RsaKey::from_pem(&key.public_key) {
+                Some(rsa_key) => keys.entry(key.dc_id).or_default().push(rsa_key),
+                None => warn!(key.dc_id, "ignoring an invalid key of the CDN"),
+            }
+        }
+        *dcs_with_keys = keys.keys().copied().collect();
+        for (dc_id, rsa_keys) in keys {
+            self.0.handle.set_cdn_keys(dc_id, rsa_keys);
+        }
+
+        if dcs_with_keys.contains(&dc_id) {
+            Ok(())
+        } else {
+            Err(InvocationError::Io(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("there are no keys for the datacenter {dc_id} of the CDN"),
+            )))
+        }
+    }
+
+    /// Invokes a request in a datacenter of the CDN.
+    async fn invoke_in_cdn<R: tl::RemoteCall>(
+        &self,
+        dc_id: i32,
+        request: &R,
+    ) -> Result<R::Return, InvocationError> {
+        self.load_cdn_keys(dc_id, false).await?;
+        match self.0.handle.invoke_in_cdn(dc_id, request).await {
+            Err(InvocationError::Authentication(AuthenticationError::UnknownFingerprints {
+                ..
+            })) => self.load_cdn_keys(dc_id, true).await?,
+            // The authorization key expired. The next connection generates another one.
+            Err(InvocationError::Transport(_)) => {}
+            result => return result,
+        }
+        self.0.handle.invoke_in_cdn(dc_id, request).await
+    }
+
     pub(super) async fn download_cdn_chunk(
         &self,
         main_dc: i32,
@@ -37,7 +88,7 @@ impl Client {
         let mut reuploaded = false;
         let bytes = loop {
             let cdn_resp = self
-                .invoke_in_dc(
+                .invoke_in_cdn(
                     redirect.dc_id,
                     &tl::functions::upload::GetCdnFile {
                         file_token: redirect.file_token.clone(),
