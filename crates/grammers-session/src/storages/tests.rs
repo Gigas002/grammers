@@ -853,3 +853,71 @@ fn bench_sqlite_vs_turso_session() {
         );
     });
 }
+
+/// Encrypts a plain session with enough data to leave old copies around, in many pages.
+#[cfg(all(
+    feature = "encrypted-storage",
+    any(feature = "sqlite-storage", feature = "turso-storage")
+))]
+macro_rules! assert_encrypting_leaves_no_secrets {
+    ($session:ident) => {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let tmp = TempDbFile::new(concat!("encrypt-", stringify!($session)));
+                let dc_options = (1..=5).map(|id| DcOption {
+                    id,
+                    ipv4: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 443),
+                    ipv6: SocketAddrV6::new(Ipv6Addr::LOCALHOST, 443, 0, 0),
+                    auth_key: Some([0xA0 + id as u8; 256]),
+                });
+                let access_hash = |id| 0x1122_3344_5566_0000 + id;
+                let peers = (1..=300)
+                    .map(|id| PeerInfo::Channel {
+                        id,
+                        auth: Some(PeerAuth::from_hash(access_hash(id))),
+                        kind: None,
+                    })
+                    .collect::<Vec<_>>();
+                {
+                    let plain = $session::open(&tmp.0).await.unwrap();
+                    for dc_option in dc_options.clone().chain(dc_options.clone()) {
+                        plain.set_dc_option(&dc_option).await.unwrap();
+                    }
+                    plain.cache_peers(peers.clone()).await.unwrap();
+                }
+
+                drop($session::open_encrypted(&tmp.0, "key").await.unwrap());
+
+                for dc_option in dc_options.clone() {
+                    let auth_key = dc_option.auth_key.unwrap();
+                    assert_no_raw_bytes_on_disk(&tmp.0, &auth_key[..32], "auth_key");
+                }
+                for id in 1..=300 {
+                    let bytes = access_hash(id).to_be_bytes();
+                    assert_no_raw_bytes_on_disk(&tmp.0, &bytes, "peer access_hash");
+                }
+                let encrypted = $session::open_encrypted(&tmp.0, "key").await.unwrap();
+                for dc_option in dc_options {
+                    assert_eq!(encrypted.dc_option(dc_option.id).unwrap(), Some(dc_option));
+                }
+                for peer in peers {
+                    assert_eq!(encrypted.peer(peer.id()).await.unwrap(), Some(peer));
+                }
+            });
+    };
+}
+
+#[cfg(all(feature = "sqlite-storage", feature = "encrypted-storage"))]
+#[test]
+fn encrypting_sqlite_session_leaves_no_secrets() {
+    assert_encrypting_leaves_no_secrets!(SqliteSession);
+}
+
+#[cfg(all(feature = "turso-storage", feature = "encrypted-storage"))]
+#[test]
+fn encrypting_turso_session_leaves_no_secrets() {
+    assert_encrypting_leaves_no_secrets!(TursoSession);
+}

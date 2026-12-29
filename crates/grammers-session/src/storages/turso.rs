@@ -15,6 +15,8 @@ use std::sync::Mutex;
 #[cfg(feature = "encrypted-storage")]
 use grammers_crypto::aead::{AeadError, SecretKey};
 use tokio::sync::Mutex as AsyncMutex;
+#[cfg(feature = "encrypted-storage")]
+use tracing::warn;
 use turso::{Builder, Connection, Database, Row, Value, params};
 
 use super::sql_common::{
@@ -214,12 +216,13 @@ impl TursoDb {
     }
 
     #[cfg(feature = "encrypted-storage")]
-    async fn checkpoint_if_file(&self) {
+    async fn vacuum_if_file(&self) {
         if !self.is_memory {
-            let _ = self
-                .conn
-                .execute("PRAGMA wal_checkpoint(TRUNCATE)", ())
-                .await;
+            for sql in ["VACUUM", "PRAGMA wal_checkpoint(TRUNCATE)"] {
+                if let Err(err) = self.conn.execute(sql, ()).await {
+                    warn!(%err, "the session file may still have copies of its previous secrets");
+                }
+            }
         }
     }
 
@@ -295,7 +298,7 @@ impl TursoDb {
             Ok(()) => {
                 self.conn.execute("COMMIT", ()).await?;
                 self.encryption_key = new_key.clone();
-                self.checkpoint_if_file().await;
+                self.vacuum_if_file().await;
                 Ok(())
             }
             Err(err) => {
@@ -473,7 +476,12 @@ impl TursoSession {
         #[cfg(feature = "encrypted-storage")] encryption_key: SecretKey,
     ) -> Result<Self, TursoSessionError> {
         let path_str = path.to_str().ok_or(TursoSessionError::InvalidPath)?;
-        let db = Builder::new_local(path_str).build().await?;
+        // Only used after changing how the session is encrypted. It's experimental, but without
+        // it the previous values would remain in the unused parts of the file.
+        let db = Builder::new_local(path_str)
+            .experimental_vacuum(true)
+            .build()
+            .await?;
         let conn = db.connect()?;
         restrict_file_permissions(path);
 

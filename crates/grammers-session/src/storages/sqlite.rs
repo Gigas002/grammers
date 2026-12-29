@@ -15,6 +15,8 @@ use std::sync::Mutex;
 #[cfg(feature = "encrypted-storage")]
 use grammers_crypto::aead::{AeadError, SecretKey};
 use rusqlite::{Connection, OptionalExtension, params};
+#[cfg(feature = "encrypted-storage")]
+use tracing::warn;
 
 use super::sql_common::{
     FORGET_OTHER_SELF, PeerSubtype, V1_TABLES, V2_MIGRATIONS, VERSION, decode_peer_info,
@@ -168,9 +170,12 @@ impl Database {
     #[cfg(feature = "encrypted-storage")]
     fn vacuum_if_file(&self) {
         if !self.is_memory {
-            let _ = self
+            if let Err(err) = self
                 .conn
-                .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+                .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+            {
+                warn!(%err, "the session file may still have copies of its previous secrets");
+            }
         }
     }
 
