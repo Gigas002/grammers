@@ -23,6 +23,12 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - `grammers-crypto` / `grammers-client` (opt-in `cdn` Cargo feature): MTProto S6 AES-256-CTR offset decryption and mandatory constant-time SHA-256 block verification for `upload.File::CdnRedirect` (`help.getCdnConfig`, `upload.getCdnFile`, `upload.reuploadCdnFile`, `upload.getCdnFileHashes`).
 - `grammers-client` (opt-in `transfers` Cargo feature): byte-range and offset-resumable `DownloadIter`, `.part` resumable `Client::download_resumable`, upload progress/cancellation/size guardrails (`UploadOptions`), and `FILE_REFERENCE_EXPIRED` refresh hook.
 - `grammers-client` (opt-in `desktop-updates` Cargo feature) & `grammers-session`: typed `DesktopUpdate` decoder covering 16 desktop state-sync update families, plus out-of-order and multi-hour offline-gap `MessageBox` replay tests.
+- `grammers-client` (opt-in `entities` Cargo feature, implied by `markdown` and `html`): typed `EntityKind`/`TypedEntity` covering all 26 Layer 237 `MessageEntity` variants, safe UTF-16/UTF-8 conversion, and zero-dependency `parse_telegram_markdown`; extended `markdown` (`~~strike~~`, `||spoiler||`, `> blockquote`) and `html` (`<tg-spoiler>`, `<tg-emoji>`, `<ins>`, `<strike>`).
+- `grammers-client` (opt-in `auth-extended` Cargo feature): QR login (`export_login_token`, `import_login_token`, `export_login_token_auto_migrate`, `accept_login_token`), email verification (`send_verify_email_code`, `verify_email_code`), `resend_login_code`, and `nearest_dc`.
+- `grammers-client` (opt-in `reactions`, `stickers`, `inline-bots` Cargo features + album `silent`/unread mentions): reaction discovery, single-emoji `toggle_reaction`, who-reacted pagination, sticker sets/recent stickers/saved GIFs/`send_sticker`, all-12 `InlineResultKind` classification, `InlineResult::send_with_options`, `InputMedia::silent`, `get_unread_mentions`, and `read_mentions`.
+- `grammers-client` (opt-in `account-settings` Cargo feature): privacy rules & global privacy config, notification settings, multi-step `report_messages`, active sessions & connected websites management, and 2FA cloud password queries/updates.
+- `grammers-client` (opt-in `folders`, `topics`, `contacts`, `scheduling` Cargo features + `Client::leave_chat`): chat folders & shareable chatlists, Saved Messages sub-dialogs, forum topics CRUD & pagination, contacts management, scheduled message management, and safe group/channel `leave_chat`.
+- `grammers-client` (opt-in `polls`, `bots-extended`, `peer-admin` Cargo features): polls/quizzes/votes & Layer 237 to-do lists, `/start` deep links/bot commands/callback answers, and group/channel creation, administration, invite links, join requests, and admin log.
 
 ### Changed
 
@@ -40,6 +46,7 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/) and this p
 - Replaced network-reachable panics in `grammers-mtproto` (`Obfuscated::unpack`, `handle_future_salt`, `handle_msg_copy`, and mismatched `session_id`) with typed transport/deserialization errors.
 - Redacted `DcOption::auth_key` and `ServerAddr::Proxied` in `fmt::Debug`.
 - Fixed `ChannelKind::Community` decoding in SQL session storages.
+- Fixed parser panics in `grammers-client` Markdown/HTML helpers on invalid `tg://user?id=` links, `user_id == 0` / `i64::MIN`, unmatched closing tags, and mid-surrogate/negative UTF-16 entity offsets.
 
 ### Removed
 
