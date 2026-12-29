@@ -6,7 +6,6 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use std::convert::TryInto;
 use std::time::Duration;
 
 use grammers_tl_types as tl;
@@ -33,6 +32,11 @@ pub enum Attribute {
     FileName(String),
 }
 
+/// The seconds of the duration, or as many as can be sent if it's longer.
+pub(super) fn whole_seconds(duration: Duration) -> i32 {
+    duration.as_secs().try_into().unwrap_or(i32::MAX)
+}
+
 impl From<Attribute> for tl::enums::DocumentAttribute {
     fn from(attr: Attribute) -> Self {
         use Attribute::*;
@@ -43,14 +47,14 @@ impl From<Attribute> for tl::enums::DocumentAttribute {
                 performer,
             } => Self::Audio(tl::types::DocumentAttributeAudio {
                 voice: false,
-                duration: duration.as_secs().try_into().unwrap(),
+                duration: whole_seconds(duration),
                 title,
                 performer,
                 waveform: None,
             }),
             Voice { duration, waveform } => Self::Audio(tl::types::DocumentAttributeAudio {
                 voice: true,
-                duration: duration.as_secs().try_into().unwrap(),
+                duration: whole_seconds(duration),
                 title: None,
                 performer: None,
                 waveform,

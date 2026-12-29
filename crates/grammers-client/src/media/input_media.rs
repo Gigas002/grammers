@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use grammers_tl_types as tl;
 
+use super::attributes::whole_seconds;
 use super::{Attribute, Media, Uploaded};
 
 /// Media item to be sent as part of an album.
@@ -470,7 +471,7 @@ impl InputAudio {
     }
 
     pub fn duration(mut self, duration: Duration) -> Self {
-        self.duration = duration.as_secs().try_into().unwrap();
+        self.duration = whole_seconds(duration);
         self
     }
 
@@ -618,7 +619,7 @@ impl InputVideo {
 
     /// Sets the timestamp at which to start playing the video.
     pub fn video_timestamp(mut self, video_timestamp: Option<Duration>) -> Self {
-        self.video_timestamp = video_timestamp.map(|t| t.as_secs().try_into().unwrap());
+        self.video_timestamp = video_timestamp.map(whole_seconds);
         self
     }
 

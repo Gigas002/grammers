@@ -28,6 +28,9 @@ pub use media::{
 };
 pub use photo_sizes::PhotoSize;
 
+#[cfg(test)]
+mod tests;
+
 /// Build an `InputMediaUploadedDocument` from an uploaded file.
 ///
 /// Shared by the `document` (`force_file = false`) and `file` (`force_file = true`)

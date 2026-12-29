@@ -166,12 +166,15 @@ impl Photo {
     }
 
     /// The globally unique identifier for this media, as seen by any account.
+    ///
+    /// It is 0 if the photo has expired.
     pub fn id(&self) -> i64 {
         use tl::enums::Photo as P;
 
-        match self.raw.photo.as_ref().unwrap() {
-            P::Empty(photo) => photo.id,
-            P::Photo(photo) => photo.id,
+        match self.raw.photo.as_ref() {
+            None => 0,
+            Some(P::Empty(photo)) => photo.id,
+            Some(P::Photo(photo)) => photo.id,
         }
     }
 
@@ -292,12 +295,15 @@ impl Document {
     }
 
     /// The globally unique identifier for this media, as seen by any account.
+    ///
+    /// It is 0 if the document has expired.
     pub fn id(&self) -> i64 {
         use tl::enums::Document as D;
 
-        match self.raw.document.as_ref().unwrap() {
-            D::Empty(document) => document.id,
-            D::Document(document) => document.id,
+        match self.raw.document.as_ref() {
+            None => 0,
+            Some(D::Empty(document)) => document.id,
+            Some(D::Document(document)) => document.id,
         }
     }
 
@@ -311,7 +317,7 @@ impl Document {
     pub fn name(&self) -> Option<&str> {
         use tl::enums::Document as D;
 
-        match self.raw.document.as_ref().unwrap() {
+        match self.raw.document.as_ref()? {
             D::Empty(_) => None,
             D::Document(document) => document.attributes.iter().find_map(|attr| match attr {
                 tl::enums::DocumentAttribute::Filename(attr) => Some(attr.file_name.as_ref()),
