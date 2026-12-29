@@ -12,7 +12,7 @@ use std::sync::Arc;
 use grammers_session::storages::ErasedSession;
 use grammers_session::types::{PeerId, PeerRef};
 
-use crate::peer::{Peer, User};
+use crate::peer::Peer;
 
 /// Helper structure to efficiently retrieve peers via their peer.
 ///
@@ -53,14 +53,6 @@ impl PeerMap {
             Some(map) => map.remove(&peer),
             None => self.get(peer).cloned(),
         }
-    }
-
-    pub(crate) fn take_user(&mut self, user_id: i64) -> Option<User> {
-        self.take(PeerId::user_unchecked(user_id))
-            .map(|peer| match peer {
-                Peer::User(user) => user,
-                _ => unreachable!(),
-            })
     }
 
     /// Iterate over the peers and peers in the map.

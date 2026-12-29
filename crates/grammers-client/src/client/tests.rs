@@ -9,7 +9,7 @@
 //! Tests of the methods in the files of this module, against a server in the same machine.
 
 use grammers_session::types::{PeerId, PeerRef};
-use grammers_tl_types::{self as tl, Deserializable, Serializable};
+use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
 
 use crate::test_server::{self, SELF_ID, message, messages_slice};
 
@@ -178,4 +178,109 @@ async fn messages_with_yourself_can_be_found() {
     assert_eq!(found[0].as_ref().unwrap().text(), "note");
     let pinned = client.get_pinned_message(peer).await.unwrap();
     assert_eq!(pinned.unwrap().text(), "note");
+}
+
+fn user(id: i64) -> tl::enums::User {
+    let mut user = tl::types::User::CONSTRUCTOR_ID.to_bytes();
+    user.extend([0; 8]); // flags
+    user.extend(id.to_bytes());
+    tl::enums::User::from_bytes(&user).unwrap()
+}
+
+#[tokio::test]
+async fn participants_of_a_forbidden_chat_can_be_counted_again() {
+    let client = test_server::client(|_, _| {
+        let mut chat = tl::types::ChatFull::CONSTRUCTOR_ID.to_bytes();
+        chat.extend([0; 4]); // flags
+        chat.extend(CHAT.to_bytes());
+        chat.extend("".to_owned().to_bytes());
+        let participants: tl::enums::ChatParticipants = tl::types::ChatParticipantsForbidden {
+            chat_id: CHAT,
+            self_participant: Some(
+                tl::types::ChatParticipant {
+                    user_id: SELF_ID,
+                    inviter_id: 1,
+                    date: 1,
+                    rank: None,
+                }
+                .into(),
+            ),
+        }
+        .into();
+        chat.extend(participants.to_bytes());
+        chat.extend(tl::types::PeerNotifySettings::CONSTRUCTOR_ID.to_bytes());
+        chat.extend([0; 4]); // flags
+        let full: tl::enums::messages::ChatFull = tl::types::messages::ChatFull {
+            full_chat: tl::enums::ChatFull::from_bytes(&chat).unwrap(),
+            chats: vec![],
+            users: vec![user(SELF_ID)],
+        }
+        .into();
+        Ok(full.to_bytes())
+    })
+    .await;
+
+    let mut participants = client.iter_participants(chat());
+    assert_eq!(participants.total().await.unwrap(), 1);
+    assert_eq!(participants.total().await.unwrap(), 1);
+    let participant = participants.next().await.unwrap().unwrap();
+    assert_eq!(participant.user.id(), PeerId::user_unchecked(SELF_ID));
+    assert!(participants.next().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn participants_that_are_not_users_are_skipped() {
+    // The first 250 are channels, which is more than a page, and there's nothing known about the
+    // next.
+    const COUNT: i64 = 260;
+    let client = test_server::client(|_, request| {
+        let request = tl::functions::channels::GetParticipants::from_boxed_bytes(request).unwrap();
+        let ids = (1..=COUNT)
+            .skip(request.offset as usize)
+            .take(request.limit as usize);
+        let mut rights = tl::types::ChatBannedRights::CONSTRUCTOR_ID.to_bytes();
+        rights.extend([0; 8]); // flags and date
+        let rights = tl::enums::ChatBannedRights::from_bytes(&rights).unwrap();
+        let answer: tl::enums::channels::ChannelParticipants =
+            tl::types::channels::ChannelParticipants {
+                count: COUNT as i32,
+                participants: ids
+                    .clone()
+                    .map(|id| {
+                        let peer = if id <= 250 {
+                            PeerId::channel_unchecked(id)
+                        } else {
+                            PeerId::user_unchecked(id)
+                        };
+                        tl::types::ChannelParticipantBanned {
+                            left: true,
+                            peer: peer.into(),
+                            kicked_by: 1,
+                            date: 1,
+                            banned_rights: rights.clone(),
+                            rank: None,
+                        }
+                        .into()
+                    })
+                    .collect(),
+                chats: vec![],
+                users: ids.filter(|&id| id > 251).map(user).collect(),
+            }
+            .into();
+        Ok(answer.to_bytes())
+    })
+    .await;
+
+    let mut participants =
+        client.iter_participants(PeerId::channel_unchecked(CHAT).to_ambient_ref());
+    let mut ids = Vec::new();
+    while let Some(participant) = participants.next().await.unwrap() {
+        ids.push(participant.user.id());
+    }
+    assert_eq!(
+        ids,
+        (252..=COUNT)
+            .map(PeerId::user_unchecked)
+            .collect::<Vec<_>>()
+    );
 }

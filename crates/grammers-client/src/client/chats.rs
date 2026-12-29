@@ -109,7 +109,6 @@ impl ParticipantIter {
                 buffer,
                 total,
             } => {
-                assert!(buffer.is_empty());
                 let tl::enums::messages::ChatFull::Full(full) = client
                     .invoke(&tl::functions::messages::GetFullChat { chat_id: *chat_id })
                     .await?;
@@ -129,10 +128,7 @@ impl ParticipantIter {
 
                 let participants = match chat.participants {
                     tl::enums::ChatParticipants::Forbidden(c) => {
-                        if let Some(p) = c.self_participant {
-                            buffer.push_back(Participant::from_raw_chat(&mut peers, p));
-                        }
-                        return Ok(buffer.len());
+                        c.self_participant.into_iter().collect()
                     }
                     tl::enums::ChatParticipants::Participants(c) => c.participants,
                 };
@@ -140,14 +136,13 @@ impl ParticipantIter {
                 buffer.extend(
                     participants
                         .into_iter()
-                        .map(|p| Participant::from_raw_chat(&mut peers, p)),
+                        .filter_map(|p| Participant::from_raw_chat(&mut peers, p)),
                 );
 
                 *total = Some(buffer.len());
                 Ok(buffer.len())
             }
             ParticipantIterInner::Channel(iter) => {
-                assert!(iter.buffer.is_empty());
                 use tl::enums::channels::ChannelParticipants::*;
 
                 iter.request.limit = iter.determine_limit(MAX_PARTICIPANT_LIMIT);
@@ -164,8 +159,8 @@ impl ParticipantIter {
                 // was an admin bot account, not sure why it's not included.
                 //
                 // In any case we pick whichever size is highest to avoid weird cases like this.
-                iter.last_chunk =
-                    usize::max(participants.len(), users.len()) < iter.request.limit as usize;
+                iter.last_chunk = participants.is_empty()
+                    || usize::max(participants.len(), users.len()) < iter.request.limit as usize;
                 iter.request.offset += participants.len() as i32;
 
                 // Don't actually care for the chats, just the users.
@@ -174,7 +169,7 @@ impl ParticipantIter {
                 iter.buffer.extend(
                     participants
                         .into_iter()
-                        .map(|p| Participant::from_raw_channel(&mut peers, p)),
+                        .filter_map(|p| Participant::from_raw_channel(&mut peers, p)),
                 );
 
                 iter.total = Some(count as usize);
@@ -188,32 +183,24 @@ impl ParticipantIter {
     ///
     /// Returns `None` if the `limit` is reached or there are no participants left.
     pub async fn next(&mut self) -> Result<Option<Participant>, InvocationError> {
-        // Need to split the `match` because `fill_buffer()` borrows mutably.
-        match &mut self.0 {
-            ParticipantIterInner::Empty => {}
-            ParticipantIterInner::Chat { buffer, .. } => {
-                if buffer.is_empty() {
-                    self.fill_buffer().await?;
+        loop {
+            match &mut self.0 {
+                ParticipantIterInner::Empty => return Ok(None),
+                // They're all fetched at once.
+                ParticipantIterInner::Chat {
+                    buffer,
+                    total: Some(_),
+                    ..
+                } => return Ok(buffer.pop_front()),
+                ParticipantIterInner::Chat { total: None, .. } => {}
+                // A page may have nothing to return, but only the last one is the end.
+                ParticipantIterInner::Channel(iter) => {
+                    if let Some(result) = iter.next_raw() {
+                        return result;
+                    }
                 }
             }
-            ParticipantIterInner::Channel(iter) => {
-                if let Some(result) = iter.next_raw() {
-                    return result;
-                }
-                self.fill_buffer().await?;
-            }
-        }
-
-        match &mut self.0 {
-            ParticipantIterInner::Empty => Ok(None),
-            ParticipantIterInner::Chat { buffer, .. } => {
-                let result = buffer.pop_front();
-                if buffer.is_empty() {
-                    self.0 = ParticipantIterInner::Empty;
-                }
-                Ok(result)
-            }
-            ParticipantIterInner::Channel(iter) => Ok(iter.pop_item()),
+            self.fill_buffer().await?;
         }
     }
 
