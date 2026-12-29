@@ -13,10 +13,13 @@ use std::sync::{Arc, Mutex};
 use grammers_crypto::dh::modpow_u32;
 use grammers_mtsender::InvocationError;
 use grammers_session::types::{PeerId, PeerRef, UpdateState};
+use grammers_session::updates::State;
 use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
 
 use crate::client::{PasswordToken, SignInError};
+use crate::message::Message;
 use crate::test_server::{self, OTHER_DC, SELF_ID, message, messages_slice};
+use crate::update::Update;
 
 const CHAT: i64 = 10;
 
@@ -531,4 +534,67 @@ async fn migration_without_datacenter_is_an_error() {
     assert!(code.is_err_and(|error| error.is("USER_MIGRATE")));
     let bot = client.bot_sign_in("", "").await;
     assert!(bot.is_err_and(|error| error.is("USER_MIGRATE")));
+}
+
+#[tokio::test]
+async fn messages_missing_from_the_response_are_errors() {
+    let client = test_server::client(|_, request| {
+        if tl::functions::messages::ForwardMessages::from_boxed_bytes(request).is_ok() {
+            Ok(tl::enums::Updates::TooLong.to_bytes())
+        } else {
+            messages_slice(vec![])
+        }
+    })
+    .await;
+    let peers = client.build_peer_map(vec![], vec![]).await;
+
+    let message = message(1, PeerId::chat_unchecked(CHAT), 1, "");
+    let message = Message::from_raw(&client, message, Some(chat()), peers.handle());
+    let result = message.forward_to(chat()).await;
+    assert!(matches!(result, Err(InvocationError::Dropped(_))));
+    let result = message.reply_album(vec![]).await;
+    assert!(matches!(result, Err(InvocationError::Dropped(_))));
+
+    let update = tl::types::UpdateBotCallbackQuery {
+        query_id: 1,
+        user_id: 1,
+        peer: PeerId::chat_unchecked(CHAT).into(),
+        msg_id: 1,
+        chat_instance: 1,
+        data: None,
+        game_short_name: None,
+    };
+    let state = State {
+        date: 1,
+        seq: 1,
+        message_box: None,
+    };
+    let Update::CallbackQuery(query) = Update::from_raw(&client, update.into(), state, peers)
+    else {
+        panic!("unexpected update")
+    };
+    let result = query.load_message().await;
+    assert!(matches!(result, Err(InvocationError::Dropped(_))));
+}
+
+#[tokio::test]
+async fn updates_of_messages_without_peer_are_raw() {
+    let client = test_server::client(|_, _| Err((500, "UNEXPECTED"))).await;
+    let peers = client.build_peer_map(vec![], vec![]).await;
+    let state = State {
+        date: 1,
+        seq: 1,
+        message_box: None,
+    };
+    let update = tl::types::UpdateEditChannelMessage {
+        message: tl::types::MessageEmpty {
+            id: 1,
+            peer_id: None,
+        }
+        .into(),
+        pts: 1,
+        pts_count: 1,
+    };
+    let update = Update::from_raw(&client, update.into(), state, peers);
+    assert!(matches!(update, Update::Raw(_)));
 }

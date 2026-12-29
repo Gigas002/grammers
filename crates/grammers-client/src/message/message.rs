@@ -706,7 +706,9 @@ impl Message {
         &self,
         mut medias: Vec<InputMedia>,
     ) -> Result<Vec<Option<Self>>, InvocationError> {
-        medias.first_mut().unwrap().reply_to = Some(self.id());
+        if let Some(first) = medias.first_mut() {
+            first.reply_to = Some(self.id());
+        }
         self.client
             .send_album(
                 self.peer_ref()
@@ -724,7 +726,7 @@ impl Message {
     pub async fn forward_to<C: Into<PeerRef>>(&self, chat: C) -> Result<Self, InvocationError> {
         // TODO return `Message`
         // When forwarding a single message, if it fails, Telegram should respond with RPC error.
-        // If it succeeds we will have the single forwarded message present which we can unwrap.
+        // If it succeeds we should have the single forwarded message present.
         self.client
             .forward_messages(
                 chat,
@@ -733,8 +735,12 @@ impl Message {
                     .await?
                     .ok_or(InvocationError::Dropped(NO_PEER_REF_REASON))?,
             )
-            .await
-            .map(|mut msgs| msgs.pop().unwrap().unwrap())
+            .await?
+            .pop()
+            .flatten()
+            .ok_or(InvocationError::Dropped(
+                "the response does not have the forwarded message",
+            ))
     }
 
     /// Edit this message to change its text or media.
