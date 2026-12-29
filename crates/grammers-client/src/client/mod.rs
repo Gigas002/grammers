@@ -8,6 +8,8 @@
 
 //! Contains client-specific configuration and types.
 
+#[cfg(feature = "account-settings")]
+mod account_settings;
 mod auth;
 #[cfg(feature = "auth-extended")]
 mod auth_extended;
@@ -28,6 +30,12 @@ mod reactions;
 mod stickers;
 mod updates;
 
+#[cfg(feature = "account-settings")]
+pub use account_settings::{
+    AuthorizationInfo, CloudPasswordSettings, CloudPasswordState, GlobalPrivacyConfig,
+    InputPrivacyRuleSpec, NotifySettings, NotifyTarget, PrivacyKey, PrivacyRule, ReportOption,
+    ReportOutcome, WebAuthorizationInfo,
+};
 pub use auth::{LoginToken, PasswordToken, SignInError};
 #[cfg(feature = "auth-extended")]
 pub use auth_extended::{
