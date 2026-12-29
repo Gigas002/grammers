@@ -130,6 +130,9 @@ pub struct DownloadIter {
     size: Option<usize>,
     variant: DownloadIterVariant,
     dc_id: Option<i32>,
+    /// Set after being redirected to the CDN, so that it's only done once.
+    #[cfg(feature = "cdn")]
+    cdn_file: Option<cdn::CdnFile>,
     #[cfg(feature = "transfers")]
     range_start: Option<i64>,
     #[cfg(feature = "transfers")]
@@ -342,6 +345,94 @@ impl DownloadIter {
         }
     }
 
+    /// Asks for a part of the file, which may be the answer or in the CDN.
+    async fn get_file(
+        &mut self,
+        request: &mut tl::functions::upload::GetFile,
+    ) -> Result<tl::enums::upload::File, InvocationError> {
+        let mut dc = self
+            .dc_id
+            .map_or_else(|| self.client.0.session.home_dc_id(), Ok)?;
+        let result = self.client.invoke_in_file_dc(&mut dc, request).await;
+        #[cfg(feature = "transfers")]
+        let result = match (result, self.file_ref_refresher.as_ref()) {
+            (Err(InvocationError::Rpc(err)), Some(refresher))
+                if is_file_reference_error(&err.name) =>
+            {
+                request.location = refresher().await?;
+                self.check_cancel()?;
+                self.client.invoke_in_file_dc(&mut dc, request).await
+            }
+            (result, _) => result,
+        };
+        let file = result?;
+        self.dc_id = Some(dc);
+        Ok(file)
+    }
+
+    /// Downloads a part of the file.
+    #[cfg(not(feature = "cdn"))]
+    async fn fetch(
+        &mut self,
+        request: &mut tl::functions::upload::GetFile,
+    ) -> Result<Vec<u8>, InvocationError> {
+        extract_file_bytes(self.get_file(request).await?)
+    }
+
+    /// Downloads a part of the file, from the CDN if it's there.
+    #[cfg(feature = "cdn")]
+    async fn fetch(
+        &mut self,
+        request: &mut tl::functions::upload::GetFile,
+    ) -> Result<Vec<u8>, InvocationError> {
+        if let Some(bytes) = self.fetch_from_cdn(request).await? {
+            return Ok(bytes);
+        }
+        match self.get_file(request).await? {
+            tl::enums::upload::File::CdnRedirect(redirect) if request.cdn_supported => {
+                self.cdn_file = Some(cdn::CdnFile::new(redirect)?);
+            }
+            file => return extract_file_bytes(file),
+        }
+        if let Some(bytes) = self.fetch_from_cdn(request).await? {
+            return Ok(bytes);
+        }
+
+        // It was just redirected there, so doing it again wouldn't help.
+        request.cdn_supported = false;
+        let file = self.get_file(request).await;
+        request.cdn_supported = true;
+        extract_file_bytes(file?)
+    }
+
+    #[cfg(feature = "cdn")]
+    async fn fetch_from_cdn(
+        &mut self,
+        request: &tl::functions::upload::GetFile,
+    ) -> Result<Option<Vec<u8>>, InvocationError> {
+        let (Some(file), Some(file_dc)) = (&mut self.cdn_file, self.dc_id) else {
+            return Ok(None);
+        };
+        let bytes = self
+            .client
+            .download_from_cdn(file, file_dc, request.offset, request.limit)
+            .await?;
+        match (&bytes, self.size) {
+            (None, _) => self.cdn_file = None,
+            (Some(bytes), Some(size)) => {
+                let remaining = (size as u64).saturating_sub(request.offset as u64);
+                if (bytes.len() as u64) < remaining.min(request.limit as u64) {
+                    return Err(InvocationError::Io(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "the file in the CDN is smaller than expected",
+                    )));
+                }
+            }
+            (Some(_), None) => {}
+        }
+        Ok(bytes)
+    }
+
     /// Fetch and return the next chunk.
     pub async fn next(&mut self) -> Result<Option<Vec<u8>>, InvocationError> {
         if self.done {
@@ -380,34 +471,7 @@ impl DownloadIter {
         // Without it, only divisors of the block size are allowed.
         request.precise |= DOWNLOAD_BLOCK_SIZE % limit != 0 || request.offset % limit != 0;
 
-        let mut dc = self
-            .dc_id
-            .map_or_else(|| self.client.0.session.home_dc_id(), Ok)?;
-        let result = self.client.invoke_in_file_dc(&mut dc, &request).await;
-        #[cfg(feature = "transfers")]
-        let result = match (result, self.file_ref_refresher.as_ref()) {
-            (Err(InvocationError::Rpc(err)), Some(refresher))
-                if is_file_reference_error(&err.name) =>
-            {
-                request.location = refresher().await?;
-                self.check_cancel()?;
-                self.client.invoke_in_file_dc(&mut dc, &request).await
-            }
-            (result, _) => result,
-        };
-        let file = result?;
-        self.dc_id = Some(dc);
-
-        let bytes = match file {
-            #[cfg(feature = "cdn")]
-            tl::enums::upload::File::CdnRedirect(redirect) if request.cdn_supported => {
-                self.client
-                    .download_cdn_chunk(dc, &redirect, request.offset, request.limit)
-                    .await?
-            }
-            other => extract_file_bytes(other)?,
-        };
-
+        let bytes = self.fetch(&mut request).await?;
         let done = bytes.len() < request.limit as usize
             || self
                 .size
@@ -471,6 +535,8 @@ impl Client {
             size,
             variant,
             dc_id: downloadable.dc_id(),
+            #[cfg(feature = "cdn")]
+            cdn_file: None,
             #[cfg(feature = "transfers")]
             range_start: None,
             #[cfg(feature = "transfers")]

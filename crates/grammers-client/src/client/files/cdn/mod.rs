@@ -9,7 +9,9 @@
 //! Downloads from Telegram's CDN. Its servers are not trusted, so all they send is verified.
 
 use std::collections::HashMap;
+use std::mem;
 
+use grammers_crypto::cdn::{CdnError, CdnFileHash, decrypt_and_verify_cdn_chunk};
 use grammers_mtsender::{AuthenticationError, InvocationError, RsaKey};
 use grammers_tl_types as tl;
 use tokio::io;
@@ -77,120 +79,199 @@ impl Client {
         self.0.handle.invoke_in_cdn(dc_id, request).await
     }
 
-    pub(super) async fn download_cdn_chunk(
+    /// Downloads a part of a file, or returns `None` if the CDN doesn't have it anymore. Then, the
+    /// datacenter where the file is has to be asked for it again.
+    pub(super) async fn download_from_cdn(
         &self,
-        main_dc: i32,
-        redirect: &tl::types::upload::FileCdnRedirect,
+        file: &mut CdnFile,
+        file_dc: i32,
         offset: i64,
         limit: i32,
-    ) -> Result<Vec<u8>, InvocationError> {
-        let mut hashes = redirect.file_hashes.clone();
-        let mut reuploaded = false;
-        let bytes = loop {
-            let cdn_resp = self
-                .invoke_in_cdn(
-                    redirect.dc_id,
-                    &tl::functions::upload::GetCdnFile {
-                        file_token: redirect.file_token.clone(),
-                        offset,
-                        limit,
-                    },
-                )
-                .await?;
-            match cdn_resp {
-                tl::enums::upload::CdnFile::File(file) => break file.bytes,
+    ) -> Result<Option<Vec<u8>>, InvocationError> {
+        if let Some(bytes) = file.downloaded(offset, limit) {
+            return Ok(Some(bytes));
+        }
+        match self
+            .download_hashed_part(file, file_dc, offset, limit)
+            .await
+        {
+            Ok(Some(part)) => file.part = part,
+            Ok(None) => return Ok(None),
+            Err(e) if e.is("FILE_TOKEN_INVALID") || e.is("REQUEST_TOKEN_INVALID") => {
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        }
+        Ok(file.downloaded(offset, limit))
+    }
+
+    /// Downloads and verifies a part of the file that has the given one.
+    async fn download_hashed_part(
+        &self,
+        file: &mut CdnFile,
+        file_dc: i32,
+        offset: i64,
+        limit: i32,
+    ) -> Result<Option<Part>, InvocationError> {
+        let (offset, limit) = hashed_part(offset, limit);
+        file.hashes.retain(|hash| hash.offset >= offset);
+
+        let request = tl::functions::upload::GetCdnFile {
+            file_token: file.redirect.file_token.clone(),
+            offset,
+            limit,
+        };
+        let mut uploaded = false;
+        let mut bytes = loop {
+            match self.invoke_in_cdn(file.redirect.dc_id, &request).await? {
+                tl::enums::upload::CdnFile::File(cdn_file) => break cdn_file.bytes,
+                tl::enums::upload::CdnFile::ReuploadNeeded(_) if uploaded => return Ok(None),
                 tl::enums::upload::CdnFile::ReuploadNeeded(reupload) => {
-                    if reuploaded {
-                        return Err(InvocationError::Io(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "CDN server repeatedly requested reupload",
-                        )));
-                    }
-                    reuploaded = true;
-                    hashes = self
-                        .invoke_in_dc(
-                            main_dc,
-                            &tl::functions::upload::ReuploadCdnFile {
-                                file_token: redirect.file_token.clone(),
-                                request_token: reupload.request_token,
-                            },
-                        )
-                        .await?;
+                    let request = tl::functions::upload::ReuploadCdnFile {
+                        file_token: file.redirect.file_token.clone(),
+                        request_token: reupload.request_token,
+                    };
+                    file.add_hashes(&self.invoke_in_dc(file_dc, &request).await?)?;
+                    uploaded = true;
                 }
             }
         };
 
-        let parsed_hashes = tl_file_hashes_to_cdn(&hashes)?;
-        if !hashes_cover_range(offset, bytes.len(), &parsed_hashes) {
-            hashes = self
-                .invoke_in_dc(
-                    main_dc,
-                    &tl::functions::upload::GetCdnFileHashes {
-                        file_token: redirect.file_token.clone(),
-                        offset,
-                    },
-                )
-                .await?;
+        let end = offset + bytes.len() as i64;
+        while let Some(missing) = file.first_without_hash(offset, end) {
+            let request = tl::functions::upload::GetCdnFileHashes {
+                file_token: file.redirect.file_token.clone(),
+                offset: missing,
+            };
+            file.add_hashes(&self.invoke_in_dc(file_dc, &request).await?)?;
+            if file.first_without_hash(offset, end) == Some(missing) {
+                return Err(invalid_data(CdnError::MissingHash { offset: missing }));
+            }
         }
-
-        decrypt_and_verify_tl_cdn_chunk(redirect, offset, bytes, &hashes)
+        // The hash of what's missing at the end can't be verified, but it shows that it exists.
+        if bytes.len() < limit as usize
+            && let Some(hash) = file.hashes.iter().find(|hash| hash.offset >= end)
+        {
+            return Err(invalid_data(CdnError::TruncatedChunk {
+                offset: hash.offset,
+                expected: hash.limit as usize,
+                actual: 0,
+            }));
+        }
+        decrypt_and_verify_cdn_chunk(
+            &file.redirect.encryption_key,
+            &file.redirect.encryption_iv,
+            offset,
+            &mut bytes,
+            &file.hashes,
+        )
+        .map_err(invalid_data)?;
+        Ok(Some(Part {
+            offset,
+            limit,
+            bytes,
+        }))
     }
 }
 
-fn tl_file_hashes_to_cdn(
-    hashes: &[tl::enums::FileHash],
-) -> Result<Vec<grammers_crypto::cdn::CdnFileHash>, InvocationError> {
-    hashes
-        .iter()
-        .map(|h| {
-            let tl::enums::FileHash::Hash(h) = h;
-            let hash: [u8; 32] = h.hash.as_slice().try_into().map_err(|_| {
-                InvocationError::Io(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    grammers_crypto::cdn::CdnError::InvalidHashLength(h.hash.len()),
-                ))
-            })?;
-            Ok(grammers_crypto::cdn::CdnFileHash {
-                offset: h.offset,
-                limit: h.limit,
-                hash,
-            })
-        })
-        .collect()
+/// A file that is in the CDN.
+pub(super) struct CdnFile {
+    redirect: tl::types::upload::FileCdnRedirect,
+    /// The ones known so far, in any order.
+    hashes: Vec<CdnFileHash>,
+    /// The last one downloaded, if it has more than what was needed.
+    part: Part,
 }
 
-fn hashes_cover_range(
+/// A part of a file which was verified.
+#[derive(Default)]
+struct Part {
     offset: i64,
-    len: usize,
-    hashes: &[grammers_crypto::cdn::CdnFileHash],
-) -> bool {
-    let Some(end) = offset.checked_add(len as i64) else {
-        return false;
-    };
-    let mut cursor = offset;
-    while cursor < end {
-        let Some(entry) = hashes.iter().find(|h| h.limit > 0 && h.offset == cursor) else {
-            return false;
+    limit: i32,
+    /// There are less than the limit at the end of the file.
+    bytes: Vec<u8>,
+}
+
+impl CdnFile {
+    pub(super) fn new(
+        mut redirect: tl::types::upload::FileCdnRedirect,
+    ) -> Result<Self, InvocationError> {
+        let hashes = mem::take(&mut redirect.file_hashes);
+        let mut file = Self {
+            redirect,
+            hashes: Vec::new(),
+            part: Part::default(),
         };
-        cursor += i64::from(entry.limit);
+        file.add_hashes(&hashes)?;
+        Ok(file)
     }
-    true
+
+    fn add_hashes(&mut self, hashes: &[tl::enums::FileHash]) -> Result<(), InvocationError> {
+        for tl::enums::FileHash::Hash(hash) in hashes {
+            if self.hashes.iter().any(|known| known.offset == hash.offset) {
+                continue;
+            }
+            let bytes = hash.hash.as_slice();
+            self.hashes.push(CdnFileHash {
+                offset: hash.offset,
+                limit: hash.limit,
+                hash: bytes
+                    .try_into()
+                    .map_err(|_| invalid_data(CdnError::InvalidHashLength(bytes.len())))?,
+            });
+        }
+        Ok(())
+    }
+
+    /// Where the hashes that are known end, unless they cover all the range.
+    fn first_without_hash(&self, start: i64, end: i64) -> Option<i64> {
+        let mut offset = start;
+        while offset < end {
+            let covers = |hash: &&CdnFileHash| hash.offset == offset && hash.limit > 0;
+            match self.hashes.iter().find(covers) {
+                Some(hash) => offset += i64::from(hash.limit),
+                None => return Some(offset),
+            }
+        }
+        None
+    }
+
+    /// What's in the last part, if it has all of the given one.
+    fn downloaded(&mut self, offset: i64, limit: i32) -> Option<Vec<u8>> {
+        let Part {
+            offset: part_offset,
+            limit: part_limit,
+            ref bytes,
+        } = self.part;
+        let skipped = offset - part_offset;
+        if skipped < 0 || skipped + i64::from(limit) > i64::from(part_limit) {
+            return None;
+        }
+        if limit == part_limit {
+            return Some(mem::take(&mut self.part).bytes);
+        }
+        let start = (skipped as usize).min(bytes.len());
+        let end = (skipped as usize + limit as usize).min(bytes.len());
+        Some(bytes[start..end].to_vec())
+    }
 }
 
-fn decrypt_and_verify_tl_cdn_chunk(
-    redirect: &tl::types::upload::FileCdnRedirect,
-    offset: i64,
-    mut bytes: Vec<u8>,
-    file_hashes: &[tl::enums::FileHash],
-) -> Result<Vec<u8>, InvocationError> {
-    let hashes = tl_file_hashes_to_cdn(file_hashes)?;
-    grammers_crypto::cdn::decrypt_and_verify_cdn_chunk(
-        &redirect.encryption_key,
-        &redirect.encryption_iv,
-        offset,
-        &mut bytes,
-        &hashes,
-    )
-    .map_err(|err| InvocationError::Io(io::Error::new(io::ErrorKind::InvalidData, err)))?;
-    Ok(bytes)
+/// The part of a file to ask for, which has the given one.
+///
+/// The limit must be a divisor of 1 MiB, and all that a hash is for is needed to verify it.
+fn hashed_part(offset: i64, limit: i32) -> (i64, i32) {
+    /// Their size is not documented, but other clients depend on it too.
+    const HASHED_SIZE: i64 = 128 * 1024;
+
+    let last = offset + i64::from(limit) - 1;
+    let mut size = HASHED_SIZE;
+    // Requests don't cross a multiple of 1 MiB, so it's never larger.
+    while offset / size != last / size {
+        size *= 2;
+    }
+    (offset - offset % size, size as i32)
+}
+
+fn invalid_data(error: CdnError) -> InvocationError {
+    InvocationError::Io(io::Error::new(io::ErrorKind::InvalidData, error))
 }

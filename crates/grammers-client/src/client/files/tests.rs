@@ -127,8 +127,8 @@ async fn download_iter_supports_byte_ranges_progress_cancel_and_max_bytes() {
 
 #[derive(Default)]
 pub(super) struct TestFile {
-    size: Option<usize>,
-    dc_id: Option<i32>,
+    pub(super) size: Option<usize>,
+    pub(super) dc_id: Option<i32>,
 }
 
 impl Downloadable for TestFile {
@@ -159,7 +159,7 @@ pub(super) fn file_contents(size: usize) -> Vec<u8> {
 }
 
 /// Answers a request to get a part of a file, with the same limits as Telegram.
-fn file_part(contents: &[u8], request: &[u8]) -> Answer {
+pub(super) fn file_part(contents: &[u8], request: &[u8]) -> Answer {
     let request = tl::functions::upload::GetFile::from_boxed_bytes(request).unwrap();
     let (offset, limit) = (request.offset, i64::from(request.limit));
     let (unit, max) = if request.precise {
