@@ -184,8 +184,15 @@ async fn messages_with_yourself_can_be_found() {
     .await;
     let peer = PeerId::self_user().to_ambient_ref();
 
-    let sent = client.send_message(peer, "note").await.unwrap();
+    let note = InputMessage::new()
+        .text("note")
+        .options(SendOptions::new().effect(8));
+    let sent = client.send_message(peer, note).await.unwrap();
     assert_eq!(sent.peer_id(), myself);
+    let tl::enums::Message::Message(raw) = &sent.raw else {
+        panic!("unexpected message: {:?}", sent.raw)
+    };
+    assert_eq!(raw.effect, Some(8));
 
     let found = client.get_messages_by_id(peer, &[5]).await.unwrap();
     assert_eq!(found[0].as_ref().unwrap().text(), "note");

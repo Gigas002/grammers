@@ -105,7 +105,7 @@ impl Message {
                 via_business_bot_id: None,
                 guestchat_via_from: None,
                 offline: false,
-                effect: None,
+                effect: input.options.effect,
                 factcheck: None,
                 report_delivery_until_date: None,
                 paid_message_stars: None,
