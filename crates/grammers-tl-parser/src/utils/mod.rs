@@ -15,8 +15,8 @@ pub(crate) fn remove_tl_comments(contents: &str) -> String {
     let mut result = String::with_capacity(contents.len());
     let mut in_comment = false;
 
-    contents.chars().enumerate().for_each(|(i, c)| {
-        if contents[i..contents.len().min(i + 2)] == *"//" {
+    contents.char_indices().for_each(|(i, c)| {
+        if contents[i..].starts_with("//") {
             in_comment = true;
         } else if in_comment && c == '\n' {
             in_comment = false;

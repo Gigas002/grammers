@@ -48,3 +48,10 @@ fn check_infer_id() {
     let def = "inputMessagesFilterPhoneCalls flags:# missed:flags.0?true = MessagesFilter";
     assert_eq!(infer_id(def), 0x80c99768);
 }
+
+#[test]
+fn check_remove_comments_with_other_languages() {
+    let input = "// ключ 🔑\nfirst#1 = t; // é\n// second#2 = t;\nthird#3 = t;";
+    let expected = "\nfirst#1 = t; \n\nthird#3 = t;";
+    assert_eq!(remove_tl_comments(input), expected);
+}
