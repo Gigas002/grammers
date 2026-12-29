@@ -41,6 +41,9 @@ rules.
   - `markdown`, `html`, `parse_invite_link` — optional parsers
   - the rest are listed in the documentation of the crate
 
+What TDLib can do and grammers can't yet is in [docs/PARITY.md](docs/PARITY.md), and the order in
+which it's planned in [docs/PLAN.md](docs/PLAN.md).
+
 ## Development & quality gates
 
 ```sh
