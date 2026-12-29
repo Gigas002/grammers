@@ -18,6 +18,7 @@ mod input_rich_message;
 #[allow(clippy::module_inception)]
 mod message;
 mod pin_options;
+mod quote;
 mod reactions;
 mod reply_markup;
 mod reply_to;
@@ -29,6 +30,7 @@ pub use input_message::InputMessage;
 pub use input_rich_message::InputRichMessage;
 pub use message::Message;
 pub use pin_options::PinOptions;
+pub use quote::find_quote;
 pub use reactions::InputReactions;
 pub use reply_markup::ReplyMarkup;
 pub use reply_to::ReplyTo;

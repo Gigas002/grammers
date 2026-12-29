@@ -96,7 +96,7 @@ impl ReplyTo {
     }
 
     /// Where the quote is in the message, in UTF-16 code units. It's only needed if the same text is
-    /// there more than once, and doesn't have to be exact.
+    /// there more than once, and doesn't have to be exact. [`find_quote`](super::find_quote) finds it.
     ///
     /// Has no effect on stories.
     pub fn quote_offset(self, offset: i32) -> Self {
