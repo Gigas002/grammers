@@ -185,7 +185,7 @@ stay there.
   test: requests, and that folders keep the rest of their chats.
 - [x] 2a.4 Drafts (→ 6.2), in feature `drafts`; test: a draft that is saved and read again is the
   same message.
-- [ ] 2a.5 Messages of a topic or a thread (→ 6.7), in feature `topics`; test: pages in both
+- [x] 2a.5 Messages of a topic or a thread (→ 6.7), in feature `topics`; test: pages in both
   orders.
 - [ ] 2a.6 Links to messages (→ 6.4), in feature `message-links`; test: every kind of link that
   TDLib makes.

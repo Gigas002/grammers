@@ -28,10 +28,10 @@ with Telegram's servers.
 | Contacts and users | 17 | | 15 | | 32 |
 | Lists of chats, folders and search | 15 | | 30 | | 45 |
 | Sending and editing messages | 21 | 1 | 10 | | 32 |
-| Reading messages | 22 | 2 | 42 | | 66 |
+| Reading messages | 23 | 2 | 41 | | 66 |
 | Text | 4 | | 1 | 10 | 15 |
 | Reactions, polls and checklists | 10 | | 15 | | 25 |
-| Topics | 9 | | 26 | | 35 |
+| Topics | 10 | | 25 | | 35 |
 | Groups and channels | 31 | | 59 | | 90 |
 | Notifications | 7 | | 8 | | 15 |
 | Files | 6 | | 21 | 5 | 32 |
@@ -47,7 +47,7 @@ with Telegram's servers.
 | Network and proxies | 7 | | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **265** | **11** | **831** | **40** | **1147** |
+| **All** | **267** | **11** | **829** | **40** | **1147** |
 
 ## What has no function
 
@@ -183,7 +183,8 @@ TDLib also does this without being asked, or behind an option:
 | `getCallbackQueryMessage` | Covered | `CallbackQuery::load_message` |
 | `getChatHistory`, `getChatMessageByDate` | Covered | `Client::iter_messages`, `MessageIter::offset_date` |
 | `deleteChatHistory` | Partly → 6 | `Client::delete_dialog` removes it only for oneself, together with the chat |
-| `getFullRichMessage`, `getMessageProperties`, `getPollOptionProperties`, `getMessageThread`, `getMessageReadDate`, `getMessageViewers`, `getMessageAuthor`, `getMessageThreadHistory` | Missing → 6 | |
+| `getMessageThreadHistory` | Covered | `Client::iter_thread` |
+| `getFullRichMessage`, `getMessageProperties`, `getPollOptionProperties`, `getMessageThread`, `getMessageReadDate`, `getMessageViewers`, `getMessageAuthor` | Missing → 6 | |
 | `searchChatMessages` | Covered | `Client::search_messages` |
 | `getChatMessageCount` | Covered | `SearchIter::total` |
 | `searchMessages` | Covered | `Client::search_all_messages` |
@@ -237,7 +238,8 @@ TDLib also does this without being asked, or behind an option:
 | `editForumTopic`, `toggleForumTopicIsClosed`, `toggleGeneralForumTopicIsHidden` | Covered | `Client::edit_forum_topic` |
 | `toggleForumTopicIsPinned`, `deleteForumTopic` | Covered | `Client::pin_forum_topic`, `Client::delete_topic_history` |
 | `setForumTopicNotificationSettings` | Covered | `Client::update_notify_settings` |
-| `getForumTopicDefaultIcons`, `getForumTopic`, `getForumTopicHistory`, `getForumTopicLink`, `getForumTopicPopularIcons`, `setPinnedForumTopics`, `readAllForumTopicReactions`, `readAllForumTopicPollVotes`, `unpinAllForumTopicMessages` | Missing → 6 | |
+| `getForumTopicHistory` | Covered | `Client::iter_thread` |
+| `getForumTopicDefaultIcons`, `getForumTopic`, `getForumTopicLink`, `getForumTopicPopularIcons`, `setPinnedForumTopics`, `readAllForumTopicReactions`, `readAllForumTopicPollVotes`, `unpinAllForumTopicMessages` | Missing → 6 | |
 | `loadSavedMessagesTopics` | Covered | `Client::saved_dialogs` |
 | `getSavedMessagesTopicHistory`, `getSavedMessagesTopicMessageByDate`, `deleteSavedMessagesTopicHistory`, `deleteSavedMessagesTopicMessagesByDate`, `toggleSavedMessagesTopicIsPinned`, `setPinnedSavedMessagesTopics` | Missing → 6 | |
 | `loadDirectMessagesChatTopics`, `getDirectMessagesChatTopic`, `getDirectMessagesChatTopicHistory`, `getDirectMessagesChatTopicMessageByDate`, `deleteDirectMessagesChatTopicHistory`, `deleteDirectMessagesChatTopicMessagesByDate`, `setDirectMessagesChatTopicIsMarkedAsUnread`, `unpinAllDirectMessagesChatTopicMessages`, `readAllDirectMessagesChatTopicReactions`, `getDirectMessagesChatTopicRevenue`, `toggleDirectMessagesChatTopicCanSendUnpaidMessages` | Missing → 6 | Messages to a channel |

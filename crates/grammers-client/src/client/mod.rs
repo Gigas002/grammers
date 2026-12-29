@@ -107,7 +107,7 @@ pub use folders::{
 #[cfg(feature = "inline-bots")]
 pub use inline_bots::{InlineResultKind, InlineSendOptions, classify_inline_result};
 pub use iter_buffer::IterBuffer;
-pub use messages::{GlobalSearchIter, MessageIter, SearchIter};
+pub use messages::{GlobalSearchIter, HistoryIter, MessageIter, SearchIter};
 #[cfg(feature = "passkeys")]
 pub use passkeys::{
     PasskeyInfo, PasskeyLoginCredential, PasskeyLoginMigration, PasskeyRegistrationCredential,
@@ -132,7 +132,7 @@ pub use stories::{
     StoryViewsPage, StoryViewsSummary,
 };
 #[cfg(feature = "topics")]
-pub use topics::{ForumTopicInfo, ForumTopicsPage};
+pub use topics::{ForumTopicInfo, ForumTopicsPage, ThreadIter};
 #[cfg(feature = "transcribe")]
 pub use transcribe::TranscribedAudio;
 #[cfg(feature = "translate")]
