@@ -17,9 +17,15 @@ mod chats;
 mod client;
 mod dialogs;
 mod files;
+#[cfg(feature = "inline-bots")]
+mod inline_bots;
 mod iter_buffer;
 mod messages;
 mod net;
+#[cfg(feature = "reactions")]
+mod reactions;
+#[cfg(feature = "stickers")]
+mod stickers;
 mod updates;
 
 pub use auth::{LoginToken, PasswordToken, SignInError};
@@ -36,6 +42,15 @@ pub use dialogs::DialogIter;
 pub use files::DownloadIter;
 #[cfg(feature = "transfers")]
 pub use files::{FileReferenceRefresher, TransferCancel, TransferProgress, UploadOptions};
+#[cfg(feature = "inline-bots")]
+pub use inline_bots::{InlineResultKind, InlineSendOptions, classify_inline_result};
 pub use iter_buffer::IterBuffer;
 pub use messages::{GlobalSearchIter, MessageIter, SearchIter};
+#[cfg(feature = "reactions")]
+pub use reactions::{
+    AvailableReactionInfo, ChatAvailableReactions, MessagePeerReactionInfo, MessageReactionsPage,
+    ReactionKind, merge_chosen_reactions,
+};
+#[cfg(feature = "stickers")]
+pub use stickers::{StickerItem, StickerSetContents, StickerSetSelector, StickerSetSummary};
 pub use updates::UpdateStream;
