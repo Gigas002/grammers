@@ -10,6 +10,7 @@
 
 #[cfg(feature = "account-settings")]
 mod account_settings;
+mod affected;
 mod auth;
 #[cfg(feature = "auth-extended")]
 mod auth_extended;

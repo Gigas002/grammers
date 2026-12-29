@@ -216,7 +216,7 @@ impl Client {
             .await
             .map(drop)
         } else {
-            self.invoke(&tl::functions::messages::DeleteHistory {
+            self.invoke_for_all_messages(&tl::functions::messages::DeleteHistory {
                 just_clear: false,
                 revoke: false,
                 peer: peer.into(),
@@ -225,7 +225,6 @@ impl Client {
                 max_date: None,
             })
             .await
-            .map(drop)
         }
     }
 
@@ -272,11 +271,10 @@ impl Client {
     /// # }
     /// ```
     pub async fn clear_mentions<C: Into<PeerRef>>(&self, peer: C) -> Result<(), InvocationError> {
-        self.invoke(&tl::functions::messages::ReadMentions {
+        self.invoke_for_all_messages(&tl::functions::messages::ReadMentions {
             peer: peer.into().into(),
             top_msg_id: None,
         })
         .await
-        .map(drop)
     }
 }

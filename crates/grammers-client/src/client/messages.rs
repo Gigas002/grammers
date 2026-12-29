@@ -1475,13 +1475,12 @@ impl Client {
         &self,
         peer: C,
     ) -> Result<(), InvocationError> {
-        self.invoke(&tl::functions::messages::UnpinAllMessages {
+        self.invoke_for_all_messages(&tl::functions::messages::UnpinAllMessages {
             peer: peer.into().into(),
             top_msg_id: None,
             saved_peer_id: None,
         })
-        .await?;
-        Ok(())
+        .await
     }
 
     /// Send reaction.
@@ -1595,11 +1594,10 @@ impl Client {
         peer: C,
         top_msg_id: Option<i32>,
     ) -> Result<(), InvocationError> {
-        self.invoke(&tl::functions::messages::ReadMentions {
+        self.invoke_for_all_messages(&tl::functions::messages::ReadMentions {
             peer: peer.into().into(),
             top_msg_id,
         })
         .await
-        .map(drop)
     }
 }

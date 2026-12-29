@@ -221,12 +221,11 @@ impl Client {
         peer: C,
         top_msg_id: i32,
     ) -> Result<(), InvocationError> {
-        self.invoke(&tl::functions::messages::DeleteTopicHistory {
+        self.invoke_for_all_messages(&tl::functions::messages::DeleteTopicHistory {
             peer: peer.into().into(),
             top_msg_id,
         })
         .await
-        .map(drop)
     }
 }
 
