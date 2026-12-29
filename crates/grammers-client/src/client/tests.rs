@@ -16,7 +16,7 @@ use grammers_session::types::{PeerId, PeerRef, UpdateState};
 use grammers_tl_types::{self as tl, Deserializable, Identifiable, Serializable};
 
 use crate::client::{PasswordToken, SignInError};
-use crate::test_server::{self, SELF_ID, message, messages_slice};
+use crate::test_server::{self, OTHER_DC, SELF_ID, message, messages_slice};
 
 const CHAT: i64 = 10;
 
@@ -496,4 +496,39 @@ async fn check_password_with_an_unknown_algorithm_is_an_error() {
         result,
         Err(SignInError::Other(InvocationError::Dropped(_)))
     ));
+}
+
+#[tokio::test]
+async fn login_code_that_requires_a_payment_is_an_error() {
+    let client = test_server::client(|dc_id, _| {
+        if dc_id != OTHER_DC {
+            return Err((303, "PHONE_MIGRATE_4"));
+        }
+        let code: tl::enums::auth::SentCode = tl::types::auth::SentCodePaymentRequired {
+            store_product: "".to_owned(),
+            phone_code_hash: "".to_owned(),
+            support_email_address: "".to_owned(),
+            support_email_subject: "".to_owned(),
+            premium_days: 7,
+            currency: "".to_owned(),
+            amount: 1,
+        }
+        .into();
+        Ok(code.to_bytes())
+    })
+    .await;
+
+    let result = client.request_login_code("+123", "").await;
+    assert!(matches!(result, Err(InvocationError::Dropped(_))));
+    assert_eq!(client.0.session.home_dc_id().unwrap(), OTHER_DC);
+}
+
+#[tokio::test]
+async fn migration_without_datacenter_is_an_error() {
+    let client = test_server::client(|_, _| Err((303, "USER_MIGRATE"))).await;
+
+    let code = client.request_login_code("+123", "").await;
+    assert!(code.is_err_and(|error| error.is("USER_MIGRATE")));
+    let bot = client.bot_sign_in("", "").await;
+    assert!(bot.is_err_and(|error| error.is("USER_MIGRATE")));
 }

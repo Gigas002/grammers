@@ -9,7 +9,7 @@
 use std::fmt;
 
 use grammers_crypto::two_factor_auth::{calculate_2fa, check_p_and_g, generate_a};
-use grammers_mtsender::InvocationError;
+use grammers_mtsender::{InvocationError, RpcError};
 use grammers_session::types::{PeerInfo, UpdateState, UpdatesState};
 use grammers_tl_types as tl;
 
@@ -147,6 +147,30 @@ impl Client {
         }
     }
 
+    /// Invokes a request which may only be answered by the datacenter of the account, and makes it
+    /// the home one if it isn't.
+    async fn invoke_in_account_dc<R: tl::RemoteCall>(
+        &self,
+        request: &R,
+    ) -> Result<R::Return, InvocationError> {
+        match self.invoke(request).await {
+            Err(InvocationError::Rpc(RpcError {
+                code: 303,
+                value: Some(new_dc_id),
+                ..
+            })) => {
+                let old_dc_id = self.0.session.home_dc_id()?;
+                // Disconnect from current DC to cull the now-unused connection.
+                // This also gives a chance for the new home DC to export its authorization
+                // if there's a need to connect back to the old DC after having logged in.
+                self.0.handle.disconnect_from_dc(old_dc_id);
+                self.0.session.set_home_dc_id(new_dc_id as i32).await?;
+                self.invoke(request).await
+            }
+            result => result,
+        }
+    }
+
     pub(crate) async fn complete_login(
         &self,
         auth: tl::types::auth::Authorization,
@@ -156,13 +180,13 @@ impl Client {
         let update_state = self.invoke(&tl::functions::updates::GetState {}).await.ok();
 
         let user = User::from_raw(self, auth.user);
-        let auth = user.to_ref().await?.unwrap().auth;
+        let auth = user.to_ref().await?.map(|peer| peer.auth);
 
         self.0
             .session
             .cache_peer(PeerInfo::User {
                 id: user.id().bare_id_unchecked(),
-                auth: Some(auth),
+                auth,
                 bot: Some(user.is_bot()),
                 is_self: Some(true),
             })
@@ -227,25 +251,10 @@ impl Client {
             bot_auth_token: token.to_string(),
         };
 
-        let result = match self.invoke(&request).await {
-            Ok(x) => x,
-            Err(InvocationError::Rpc(err)) if err.code == 303 => {
-                let old_dc_id = self.0.session.home_dc_id()?;
-                let new_dc_id = err.value.unwrap() as i32;
-                // Disconnect from current DC to cull the now-unused connection.
-                // This also gives a chance for the new home DC to export its authorization
-                // if there's a need to connect back to the old DC after having logged in.
-                self.0.handle.disconnect_from_dc(old_dc_id);
-                self.0.session.set_home_dc_id(new_dc_id).await?;
-                self.invoke(&request).await?
-            }
-            Err(e) => return Err(e),
-        };
-
-        match result {
+        match self.invoke_in_account_dc(&request).await? {
             tl::enums::auth::Authorization::Authorization(x) => self.complete_login(x).await,
             tl::enums::auth::Authorization::SignUpRequired(_) => {
-                panic!("API returned SignUpRequired even though we're logging in as a bot");
+                Err(InvocationError::Dropped("bots can't sign up"))
             }
         }
     }
@@ -301,27 +310,16 @@ impl Client {
 
         use tl::enums::auth::SentCode as SC;
 
-        let sent_code: tl::types::auth::SentCode = match self.invoke(&request).await {
-            Ok(x) => match x {
-                SC::Code(code) => code,
-                SC::Success(_) => panic!("should not have logged in yet"),
-                SC::PaymentRequired(_) => unimplemented!(),
-            },
-            Err(InvocationError::Rpc(err)) if err.code == 303 => {
-                let old_dc_id = self.0.session.home_dc_id()?;
-                let new_dc_id = err.value.unwrap() as i32;
-                // Disconnect from current DC to cull the now-unused connection.
-                // This also gives a chance for the new home DC to export its authorization
-                // if there's a need to connect back to the old DC after having logged in.
-                self.0.handle.disconnect_from_dc(old_dc_id);
-                self.0.session.set_home_dc_id(new_dc_id).await?;
-                match self.invoke(&request).await? {
-                    SC::Code(code) => code,
-                    SC::Success(_) => panic!("should not have logged in yet"),
-                    SC::PaymentRequired(_) => unimplemented!(),
-                }
+        let sent_code = match self.invoke_in_account_dc(&request).await? {
+            SC::Code(code) => code,
+            SC::Success(_) => {
+                return Err(InvocationError::Dropped("the account is already logged in"));
             }
-            Err(e) => return Err(e),
+            SC::PaymentRequired(_) => {
+                return Err(InvocationError::Dropped(
+                    "a payment in an official application is required to receive the code",
+                ));
+            }
         };
 
         Ok(LoginToken {
