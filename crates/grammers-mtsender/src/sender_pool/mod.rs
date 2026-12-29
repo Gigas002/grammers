@@ -508,7 +508,7 @@ impl SenderPoolRunner {
                         Err(e) => return Err(e),
                     };
 
-                self.update_config(remote_config).await?;
+                self.update_dc_options(&remote_config.dc_options).await?;
                 return Ok(sender);
             }
 
@@ -529,12 +529,12 @@ impl SenderPoolRunner {
         })))
     }
 
-    async fn update_config(
+    /// Remember the addresses of the datacenters in the server's configuration.
+    async fn update_dc_options(
         &self,
-        config: tl::types::Config,
+        dc_options: &[tl::enums::DcOption],
     ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-        for option in config
-            .dc_options
+        for option in dc_options
             .iter()
             .map(|tl::enums::DcOption::Option(option)| option)
             .filter(|option| !option.media_only && !option.tcpo_only && option.r#static)
@@ -549,23 +549,17 @@ impl SenderPoolRunner {
                     auth_key: None,
                 });
             if option.ipv6 {
-                dc_option.ipv6 = SocketAddrV6::new(
-                    option
-                        .ip_address
-                        .parse()
-                        .expect("Telegram to return a valid IPv6 address"),
-                    option.port as _,
-                    0,
-                    0,
-                );
+                let Ok(ip) = option.ip_address.parse() else {
+                    warn!(?option, "ignoring datacenter with an invalid IPv6 address");
+                    continue;
+                };
+                dc_option.ipv6 = SocketAddrV6::new(ip, option.port as _, 0, 0);
             } else {
-                dc_option.ipv4 = SocketAddrV4::new(
-                    option
-                        .ip_address
-                        .parse()
-                        .expect("Telegram to return a valid IPv4 address"),
-                    option.port as _,
-                );
+                let Ok(ip) = option.ip_address.parse() else {
+                    warn!(?option, "ignoring datacenter with an invalid IPv4 address");
+                    continue;
+                };
+                dc_option.ipv4 = SocketAddrV4::new(ip, option.port as _);
                 if dc_option.ipv6.ip().to_bits() == 0 {
                     dc_option.ipv6 = SocketAddrV6::new(
                         dc_option.ipv4.ip().to_ipv6_mapped(),

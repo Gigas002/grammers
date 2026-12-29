@@ -50,6 +50,22 @@ fn start_pool(session: Arc<MemorySession>) -> SenderPoolHandle {
     pool.handle.thin
 }
 
+fn dc_option(id: i32, ip_address: &str, port: i32) -> tl::enums::DcOption {
+    tl::types::DcOption {
+        ipv6: false,
+        media_only: false,
+        tcpo_only: false,
+        cdn: false,
+        r#static: true,
+        this_port_only: false,
+        id,
+        ip_address: ip_address.to_owned(),
+        port,
+        secret: None,
+    }
+    .into()
+}
+
 /// Reads a packet, and returns whether it's a plain message (part of the handshake).
 async fn read_is_plain(stream: &mut TcpStream) -> bool {
     let mut packet = Vec::new();
@@ -85,4 +101,20 @@ async fn unknown_authorization_key_is_generated_again() {
     let result = pool.invoke_in_dc(2, &request).await;
     assert!(matches!(result, Err(InvocationError::Io(_))), "{result:?}");
     server.await.unwrap();
+}
+
+// An address that isn't an IP panicked, which stopped the whole pool.
+#[tokio::test]
+async fn datacenters_with_invalid_addresses_are_ignored() {
+    let session = session(&[(2, "127.0.0.1:80".parse().unwrap())]);
+    let pool = SenderPool::new(Arc::clone(&session), 1);
+    let options = [
+        dc_option(2, "dc2.example", 443),
+        dc_option(4, "10.0.0.4", 443),
+    ];
+    pool.runner.update_dc_options(&options).await.unwrap();
+
+    let ipv4 = |id| session.dc_option(id).unwrap().unwrap().ipv4.to_string();
+    assert_eq!(ipv4(2), "127.0.0.1:80");
+    assert_eq!(ipv4(4), "10.0.0.4:443");
 }
