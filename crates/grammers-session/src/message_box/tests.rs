@@ -1100,3 +1100,117 @@ fn test_message_widget_data_advances_pts() {
     assert_eq!(state.pts, 5);
     assert_eq!(state.channels, [ChannelState { id: 12, pts: 6 }]);
 }
+
+#[test]
+fn test_unexpected_channel_peers_do_not_panic() {
+    reset_time();
+    let peer: tl::enums::Peer = tl::types::PeerChannel { channel_id: 12 }.into();
+    let message: tl::enums::Message = tl::types::MessageEmpty {
+        id: 1,
+        peer_id: Some(peer.clone()),
+    }
+    .into();
+    let updates: Vec<tl::enums::Update> = vec![
+        tl::types::UpdateNewMessage {
+            message: message.clone(),
+            pts: 1,
+            pts_count: 1,
+        }
+        .into(),
+        tl::types::UpdateEditMessage {
+            message,
+            pts: 2,
+            pts_count: 1,
+        }
+        .into(),
+        tl::types::UpdateReadHistoryInbox {
+            folder_id: None,
+            peer: peer.clone(),
+            top_msg_id: None,
+            max_id: 1,
+            still_unread_count: 0,
+            pts: 3,
+            pts_count: 1,
+        }
+        .into(),
+        tl::types::UpdateReadHistoryOutbox {
+            peer: peer.clone(),
+            max_id: 1,
+            pts: 4,
+            pts_count: 1,
+        }
+        .into(),
+        tl::types::UpdatePinnedMessages {
+            pinned: true,
+            peer,
+            messages: vec![1],
+            pts: 5,
+            pts_count: 1,
+        }
+        .into(),
+    ];
+
+    let mut message_boxes = MessageBoxes::new();
+    let (received, _, _) = message_boxes
+        .process_updates(UpdatesLike::Updates(
+            tl::types::Updates {
+                updates: updates.clone(),
+                users: vec![],
+                chats: vec![],
+                date: 0,
+                seq: 0,
+            }
+            .into(),
+        ))
+        .unwrap();
+    let received = received.into_iter().map(|(u, _)| u).collect::<Vec<_>>();
+    assert_eq!(received, updates);
+    assert_eq!(message_boxes.session_state().pts, 5);
+}
+
+#[test]
+fn test_unexpected_channel_differences_do_not_panic() {
+    reset_time();
+    advance_time_by(Duration::from_secs(1));
+    let mut message_boxes = MessageBoxes::new();
+    message_boxes.try_set_channel_state(12, 34);
+    message_boxes.try_begin_get_diff(super::Key::Channel(12));
+
+    message_boxes.apply_channel_difference(
+        tl::types::updates::ChannelDifferenceTooLong {
+            r#final: true,
+            timeout: Some(-1),
+            topics: None,
+            dialog: tl::types::DialogFolder {
+                pinned: false,
+                folder: tl::types::Folder {
+                    autofill_new_broadcasts: false,
+                    autofill_public_groups: false,
+                    autofill_new_correspondents: false,
+                    id: 1,
+                    title: String::new(),
+                    photo: None,
+                }
+                .into(),
+                peer: tl::types::PeerUser { user_id: 1 }.into(),
+                top_message: 1,
+                unread_muted_peers_count: 0,
+                unread_unmuted_peers_count: 0,
+                unread_muted_messages_count: 0,
+                unread_unmuted_messages_count: 0,
+            }
+            .into(),
+            messages: vec![],
+            chats: vec![],
+            users: vec![],
+        }
+        .into(),
+    );
+
+    assert_eq!(message_boxes.get_channel_difference(), None);
+    assert_eq!(
+        message_boxes.session_state().channels,
+        [ChannelState { id: 12, pts: 34 }]
+    );
+    assert!(message_boxes.check_deadlines() > Instant::now());
+}

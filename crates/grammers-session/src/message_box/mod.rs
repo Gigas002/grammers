@@ -297,7 +297,8 @@ impl MessageBoxes {
         self.reset_deadline(
             key,
             timeout
-                .map(|t| Instant::now() + Duration::from_secs(t as _))
+                // Not zero or less, which would be asking for the difference without a pause.
+                .map(|t| Instant::now() + Duration::from_secs(t.max(1) as _))
                 .unwrap_or_else(next_updates_deadline),
         );
     }
@@ -827,6 +828,7 @@ impl MessageBoxes {
         trace!(channel_id, ?difference, "applying channel difference");
 
         self.update_entry(key, |entry| entry.possible_gap = None);
+        let local_pts = self.entry(key).map(|entry| entry.pts).unwrap_or(NO_PTS);
 
         let tl::types::updates::ChannelDifference {
             r#final,
@@ -837,7 +839,7 @@ impl MessageBoxes {
             chats,
             users,
             topics: _,
-        } = adaptor::adapt_channel_difference(difference);
+        } = adaptor::adapt_channel_difference(difference, local_pts);
 
         self.set_pts(key, pts);
         let us = UpdatesLike::Updates(tl::enums::Updates::Updates(tl::types::Updates {
