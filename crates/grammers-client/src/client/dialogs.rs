@@ -230,6 +230,8 @@ impl Client {
 
     /// Mark a peer as read.
     ///
+    /// To only read some of its messages, use [`Client::mark_as_read_until`].
+    ///
     /// If you want to get rid of all the mentions (for example, a voice note that you have not
     /// listened to yet), you need to also use [`Client::clear_mentions`].
     ///
@@ -242,18 +244,31 @@ impl Client {
     /// # }
     /// ```
     pub async fn mark_as_read<C: Into<PeerRef>>(&self, peer: C) -> Result<(), InvocationError> {
+        self.mark_as_read_until(peer, 0).await
+    }
+
+    /// Mark the messages of a peer as read up to the given one, which is included.
+    ///
+    /// # Errors
+    ///
+    /// If the request fails.
+    pub async fn mark_as_read_until<C: Into<PeerRef>>(
+        &self,
+        peer: C,
+        message_id: i32,
+    ) -> Result<(), InvocationError> {
         let peer = peer.into();
         if peer.id.kind() == PeerKind::Channel {
             self.invoke(&tl::functions::channels::ReadHistory {
                 channel: peer.into(),
-                max_id: 0,
+                max_id: message_id,
             })
             .await
             .map(drop)
         } else {
             self.invoke(&tl::functions::messages::ReadHistory {
                 peer: peer.into(),
-                max_id: 0,
+                max_id: message_id,
             })
             .await
             .map(drop)

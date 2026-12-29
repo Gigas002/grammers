@@ -191,7 +191,7 @@ stay there.
   TDLib makes.
 - [x] 2a.7 Reactions that can be added to a message (→ 6.6), in feature `reactions`; test: each
   rule of TDLib.
-- [ ] 2a.8 Deleting a history, and views and reading up to a message (→ 6.1); test: requests for
+- [x] 2a.8 Deleting a history, and views and reading up to a message (→ 6.1); test: requests for
   each kind of chat.
 - [ ] 2a.9 Signing up (→ 8.3), in feature `auth-extended`; test: from the code to the account.
 - [ ] 2a.10 Being online, sensitive content, and when contacts join (→ 8.6), in feature

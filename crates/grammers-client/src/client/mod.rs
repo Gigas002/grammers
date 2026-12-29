@@ -30,6 +30,7 @@ mod drafts;
 mod files;
 #[cfg(feature = "folders")]
 mod folders;
+mod history;
 #[cfg(feature = "inline-bots")]
 mod inline_bots;
 mod iter_buffer;
@@ -106,6 +107,7 @@ pub use files::{FileReferenceRefresher, TransferCancel, TransferProgress, Upload
 pub use folders::{
     ChatList, ChatlistInviteInfo, DialogFolder, ExportedChatlistInfo, SavedDialogSummary,
 };
+pub use history::MessageViews;
 #[cfg(feature = "inline-bots")]
 pub use inline_bots::{InlineResultKind, InlineSendOptions, classify_inline_result};
 pub use iter_buffer::IterBuffer;

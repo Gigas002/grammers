@@ -28,7 +28,7 @@ with Telegram's servers.
 | Contacts and users | 17 | | 15 | | 32 |
 | Lists of chats, folders and search | 15 | | 30 | | 45 |
 | Sending and editing messages | 21 | 1 | 10 | | 32 |
-| Reading messages | 25 | 2 | 39 | | 66 |
+| Reading messages | 28 | | 38 | | 66 |
 | Text | 4 | | 1 | 10 | 15 |
 | Reactions, polls and checklists | 11 | | 14 | | 25 |
 | Topics | 10 | | 25 | | 35 |
@@ -47,7 +47,7 @@ with Telegram's servers.
 | Network and proxies | 7 | | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **270** | **11** | **826** | **40** | **1147** |
+| **All** | **273** | **9** | **825** | **40** | **1147** |
 
 ## What has no function
 
@@ -182,7 +182,7 @@ TDLib also does this without being asked, or behind an option:
 | `getChatPinnedMessage` | Covered | `Client::get_pinned_message` |
 | `getCallbackQueryMessage` | Covered | `CallbackQuery::load_message` |
 | `getChatHistory`, `getChatMessageByDate` | Covered | `Client::iter_messages`, `MessageIter::offset_date` |
-| `deleteChatHistory` | Partly → 6 | `Client::delete_dialog` removes it only for oneself, together with the chat |
+| `deleteChatHistory` | Covered | `Client::delete_history`, `Client::clear_history` |
 | `getMessageThreadHistory` | Covered | `Client::iter_thread` |
 | `getFullRichMessage`, `getMessageProperties`, `getPollOptionProperties`, `getMessageThread`, `getMessageReadDate`, `getMessageViewers`, `getMessageAuthor` | Missing → 6 | |
 | `searchChatMessages` | Covered | `Client::search_messages` |
@@ -192,9 +192,10 @@ TDLib also does this without being asked, or behind an option:
 | `searchSavedMessages`, `searchCallMessages`, `searchOutgoingDocumentMessages`, `getPublicPostSearchLimits`, `searchPublicPosts`, `searchPublicMessagesByTag`, `deleteAllCallMessages`, `searchChatRecentLocationMessages`, `getChatSparseMessagePositions`, `getChatMessageCalendar`, `getChatMessageCounts`, `getChatMessagePosition` | Missing → 6 | |
 | `getMessageLink`, `getMessageEmbeddingCode` | Covered | Links to messages, and code to show them in websites: `message_link`, `message_embed_code` (feature `message-links`) |
 | `getMessageLinkInfo` | Missing → 6 | |
-| `viewMessages` | Partly → 6 | `Client::mark_as_read` for the whole chat; views aren't counted |
+| `viewMessages` | Covered | `Client::view_messages`, `Client::mark_as_read_until`, `Client::mark_thread_as_read` |
 | `openChat`, `closeChat` | Missing → 6 | Channels that aren't joined only send updates while they're open |
-| `openMessageContent`, `listenToAudio`, `sendMessageViewMetrics` | Missing → 6 | |
+| `openMessageContent` | Covered | `Client::mark_contents_as_read` |
+| `listenToAudio`, `sendMessageViewMetrics` | Missing → 6 | |
 | `readAllChatMentions`, `readAllForumTopicMentions` | Covered | `Client::read_mentions` |
 | `readAllChatReactions`, `readAllChatPollVotes` | Missing → 6 | |
 | `translateText`, `translateMessageText` | Covered | `Client::translate_texts`, `Client::translate_messages` |
