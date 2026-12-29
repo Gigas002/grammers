@@ -28,6 +28,8 @@ use crate::Client;
 
 #[cfg(feature = "cdn")]
 pub(crate) mod cdn;
+#[allow(dead_code, reason = "only the tests of some features need each one")]
+pub(crate) mod raw;
 
 /// The datacenter that the account belongs to.
 pub(crate) const HOME_DC: i32 = 2;

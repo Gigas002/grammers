@@ -24,8 +24,8 @@ with Telegram's servers.
 | ---- | ------: | -----: | ------: | -------------: | --: |
 | Logging in and sessions | 30 | | 13 | 2 | 45 |
 | Password and email | 8 | 2 | 11 | | 21 |
-| Account and profile | 11 | | 42 | | 53 |
-| Contacts and users | 11 | | 21 | | 32 |
+| Account and profile | 14 | | 39 | | 53 |
+| Contacts and users | 14 | | 18 | | 32 |
 | Lists of chats, folders and search | 11 | | 34 | | 45 |
 | Sending and editing messages | 19 | 1 | 12 | | 32 |
 | Reading messages | 22 | 2 | 42 | | 66 |
@@ -47,7 +47,7 @@ with Telegram's servers.
 | Network and proxies | 7 | | 2 | | 9 |
 | Support for applications | 1 | 2 | 32 | | 35 |
 | TDLib itself | | | | 22 | 22 |
-| **All** | **250** | **11** | **846** | **40** | **1147** |
+| **All** | **256** | **11** | **840** | **40** | **1147** |
 
 ## What has no function
 
@@ -115,7 +115,8 @@ TDLib also does this without being asked, or behind an option:
 | `getOption`, `setOption` | Missing → 8 | Those kept by Telegram, such as showing sensitive content; the others are for TDLib |
 | `sendPhoneNumberCode`, `resendPhoneNumberCode`, `checkPhoneNumberCode` | Missing → 8 | Changing the number, or verifying it |
 | `sendPhoneNumberFirebaseSms`, `reportPhoneNumberCodeMissing`, `reportSimBindingDiagnostics` | Missing → 16 | Only for official apps |
-| `setProfilePhoto`, `deleteProfilePhoto`, `setAccentColor`, `setUpgradedGiftColors`, `setProfileAccentColor`, `setName`, `setBio`, `setUsername`, `toggleUsernameIsActive`, `reorderActiveUsernames`, `setBirthdate`, `setMainProfileTab`, `setPersonalChat`, `setEmojiStatus` | Missing → 8 | |
+| `setName`, `setBio`, `setUsername` | Covered | `Client::set_name`, `Client::set_bio`, `Client::set_username` |
+| `setProfilePhoto`, `deleteProfilePhoto`, `setAccentColor`, `setUpgradedGiftColors`, `setProfileAccentColor`, `toggleUsernameIsActive`, `reorderActiveUsernames`, `setBirthdate`, `setMainProfileTab`, `setPersonalChat`, `setEmojiStatus` | Missing → 8 | |
 | `getUserProfileAudios`, `isProfileAudio`, `addProfileAudio`, `setProfileAudioPosition`, `removeProfileAudio` | Missing → 8 | Music in the profile |
 | `getThemedEmojiStatuses`, `getRecentEmojiStatuses`, `getDefaultEmojiStatuses`, `clearRecentEmojiStatuses`, `getThemedChatEmojiStatuses`, `getDefaultChatEmojiStatuses`, `getDisallowedChatEmojiStatuses` | Missing → 8 | |
 | `getUserProfilePhotos` | Covered | `Client::iter_profile_photos` |
@@ -126,7 +127,7 @@ TDLib also does this without being asked, or behind an option:
 | Functions of TDLib | Status | Here, or what is missing |
 | ------------------ | ------ | ------------------------ |
 | `getUser`, `getBasicGroup`, `getSupergroup`, `getChat`, `createPrivateChat`, `createBasicGroupChat`, `createSupergroupChat` | Covered | `Client::resolve_peer`; there's no need to create chats before using them |
-| `getUserFullInfo`, `getBasicGroupFullInfo`, `getSupergroupFullInfo` | Missing → 7 | |
+| `getUserFullInfo`, `getBasicGroupFullInfo`, `getSupergroupFullInfo` | Covered | `Client::full_user`, `Client::full_chat` |
 | `addContact`, `importContacts`, `getContacts`, `removeContacts` | Covered | `Client::add_contact`, `Client::import_contacts`, `Client::contacts`, `Client::delete_contacts` |
 | `searchContacts` | Missing → 4 | By name, without asking Telegram |
 | `getImportedContactCount`, `changeImportedContacts`, `clearImportedContacts`, `setCloseFriends`, `getCloseFriends` | Missing → 8 | |

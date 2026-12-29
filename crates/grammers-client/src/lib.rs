@@ -111,6 +111,7 @@
 //! - `polls`: Enables polls, quizzes, voting, and Layer 238 collaborative to-do lists.
 //! - `bots-extended`: Enables `/start` deep links, bot command extraction, and callback button answers.
 //! - `peer-admin`: Enables group/channel creation, administration, invite links, join requests, and admin log.
+//! - `profile`: Enables the full information of users, groups and channels, and changing your name, biography and username.
 //! - `translate`: Enables message/text translation (`messages.translateText`, `messages.togglePeerTranslations`).
 //! - `transcribe`: Enables voice/video-note audio transcription (`messages.transcribeAudio`, `messages.transcribeAudioFile`, `messages.rateTranscribedAudio`).
 //! - `passkeys`: Enables WebAuthn passkey login and account management (`auth.*Passkey*`, `account.*Passkey*`).

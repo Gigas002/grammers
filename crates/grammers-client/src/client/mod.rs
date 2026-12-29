@@ -39,6 +39,8 @@ mod passkeys;
 mod peer_admin;
 #[cfg(feature = "polls")]
 mod polls;
+#[cfg(feature = "profile")]
+mod profile;
 #[cfg(feature = "reactions")]
 mod reactions;
 #[cfg(feature = "scheduling")]
